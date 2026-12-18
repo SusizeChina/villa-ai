@@ -42,7 +42,14 @@ public class AdminProviderController {
     @PostMapping("/{providerId}/test")
     @PreAuthorize("hasAuthority('provider:write')")
     @AuditLog(module = "PROVIDER", action = "TEST_PROVIDER", targetType = "AI_PROVIDER")
-    public ApiResponse<Map<String, Object>> test(@PathVariable Long providerId) {
-        return ApiResponse.ok(providerService.testConnection(providerId));
+    public ApiResponse<Map<String, Object>> test(@PathVariable Long providerId,
+                                                 @RequestBody(required = false) ProviderService.TestProviderReq req) {
+        return ApiResponse.ok(providerService.testConnection(providerId, req));
+    }
+
+    @GetMapping("/{providerId}/remote-models")
+    @PreAuthorize("hasAuthority('provider:read')")
+    public ApiResponse<List<String>> remoteModels(@PathVariable Long providerId) {
+        return ApiResponse.ok(providerService.listRemoteModels(providerId));
     }
 }

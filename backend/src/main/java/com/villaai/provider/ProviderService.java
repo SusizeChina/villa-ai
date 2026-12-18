@@ -7,6 +7,7 @@ import com.villaai.provider.mapper.AiModelMapper;
 import com.villaai.provider.mapper.AiProviderMapper;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProviderService {
@@ -45,6 +47,7 @@ public class ProviderService {
             m.put("enabled", p.getEnabled() != null && p.getEnabled() == 1);
             m.put("lastTestStatus", p.getLastTestStatus());
             m.put("lastTestLatency", p.getLastTestLatency());
+            m.put("lastTestMessage", p.getLastTestMessage());
             m.put("lastTestedAt", p.getLastTestedAt());
             m.put("models", allModels.stream().filter(mod -> p.getId().equals(mod.getProviderId())).toList());
             return m;
@@ -131,42 +134,129 @@ public class ProviderService {
     }
 
     public Map<String, Object> testConnection(Long providerId) {
+        return testConnection(providerId, null);
+    }
+
+    public Map<String, Object> testConnection(Long providerId, TestProviderReq req) {
         AiProvider p = providerMapper.selectById(providerId);
         if (p == null) throw BusinessException.notFound("API 厂商不存在");
-        AiModel textModel = modelMapper.selectOne(new LambdaQueryWrapper<AiModel>()
-                .eq(AiModel::getProviderId, providerId)
-                .eq(AiModel::getCapability, "TEXT_LLM")
-                .eq(AiModel::getEnabled, 1)
-                .last("LIMIT 1"));
+
+        // 支持直接测试界面当前填写但尚未保存的 baseUrl / protocol / apiKey
+        AiProvider probeTarget = new AiProvider();
+        probeTarget.setId(p.getId());
+        probeTarget.setProviderCode(p.getProviderCode());
+        probeTarget.setDisplayName(p.getDisplayName());
+        probeTarget.setProtocol(req != null && req.getProtocol() != null && !req.getProtocol().isBlank()
+                ? req.getProtocol().trim() : p.getProtocol());
+        probeTarget.setBaseUrl(req != null && req.getBaseUrl() != null && !req.getBaseUrl().isBlank()
+                ? req.getBaseUrl().trim() : p.getBaseUrl());
+        probeTarget.setApiKeyEncrypted(p.getApiKeyEncrypted());
+
+        String rawKeyOverride = (req != null && req.getApiKey() != null && !req.getApiKey().isBlank())
+                ? req.getApiKey().trim() : null;
+
+        String testModelCode = (req != null && req.getModelCode() != null && !req.getModelCode().isBlank())
+                ? req.getModelCode().trim() : null;
+        if (testModelCode == null) {
+            AiModel textModel = modelMapper.selectOne(new LambdaQueryWrapper<AiModel>()
+                    .eq(AiModel::getProviderId, providerId)
+                    .eq(AiModel::getCapability, "TEXT_LLM")
+                    .eq(AiModel::getEnabled, 1)
+                    .orderByAsc(AiModel::getId)
+                    .last("LIMIT 1"));
+            if (textModel != null) {
+                testModelCode = textModel.getModelCode();
+            }
+        }
 
         Map<String, Object> res = new LinkedHashMap<>();
-        if (textModel == null) {
+        if (testModelCode == null) {
             res.put("ok", false);
-            res.put("message", "该厂商下暂无启用的文本对话模型用于测通");
+            res.put("httpStatus", 400);
+            res.put("message", "该厂商下暂无启用的文本对话模型用于测通，请先添加一个模型 ID");
             return res;
         }
+
+        String targetUrl = llmGateway.resolveEndpointUrl(probeTarget, testModelCode);
+        log.info("Testing AI provider connection [provider={}, protocol={}, url={}, model={}]",
+                probeTarget.getProviderCode(), probeTarget.getProtocol(), targetUrl, testModelCode);
+
         try {
-            LlmResponse llm = llmGateway.chat(p, textModel, "You are a health check responder.", "Reply with OK");
+            LlmResponse llm;
+            if (rawKeyOverride != null) {
+                llm = llmGateway.chatWithRawKey(probeTarget, rawKeyOverride, testModelCode,
+                        "You are a health check responder.", "Reply with OK");
+            } else {
+                AiModel m = new AiModel();
+                m.setModelCode(testModelCode);
+                llm = llmGateway.chat(probeTarget, m, "You are a health check responder.", "Reply with OK");
+            }
+
+            String okMsg = "连通性测试通过 · 模型 " + testModelCode + " · HTTP 200 · 延迟 " + llm.latencyMs() + "ms";
+            log.info("AI provider test PASSED [provider={}, model={}, latency={}ms]",
+                    probeTarget.getProviderCode(), testModelCode, llm.latencyMs());
+
             p.setLastTestStatus("SUCCESS");
             p.setLastTestLatency(llm.latencyMs());
+            p.setLastTestMessage(okMsg);
             p.setLastTestedAt(LocalDateTime.now());
             providerMapper.updateById(p);
 
             res.put("ok", true);
             res.put("httpStatus", 200);
             res.put("latencyMs", llm.latencyMs());
-            res.put("modelCode", textModel.getModelCode());
-            res.put("message", "连通性测试通过 · HTTP 200 · 首字延迟 " + llm.latencyMs() + "ms");
+            res.put("modelCode", testModelCode);
+            res.put("targetUrl", targetUrl);
+            res.put("message", okMsg);
         } catch (Exception e) {
+            int status = (e instanceof LlmApiException lae) ? lae.getUpstreamStatus() : 500;
+            String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            List<String> availableModels = List.of();
+
+            boolean looksLikeModelMismatch = status == 404
+                    || errMsg.toLowerCase().contains("model_not_found")
+                    || errMsg.toLowerCase().contains("not supported")
+                    || errMsg.toLowerCase().contains("does not exist");
+            if (looksLikeModelMismatch) {
+                try {
+                    availableModels = llmGateway.listRemoteModels(probeTarget, rawKeyOverride);
+                } catch (Exception ignored) {
+                }
+            }
+
+            StringBuilder fullMsg = new StringBuilder("连接失败（").append(errMsg).append("）");
+            if (!availableModels.isEmpty()) {
+                List<String> preview = availableModels.size() > 8 ? availableModels.subList(0, 8) : availableModels;
+                fullMsg.append("。当前 Key 可用模型：").append(String.join("、", preview));
+                if (availableModels.size() > 8) {
+                    fullMsg.append(" 等共 ").append(availableModels.size()).append(" 个");
+                }
+            }
+
+            log.warn("AI provider test FAILED [provider={}, protocol={}, url={}, model={}, httpStatus={}]: {}",
+                    probeTarget.getProviderCode(), probeTarget.getProtocol(), targetUrl, testModelCode, status, fullMsg);
+
+            String persistedMsg = fullMsg.length() > 480 ? fullMsg.substring(0, 480) : fullMsg.toString();
             p.setLastTestStatus("FAILED");
+            p.setLastTestLatency(null);
+            p.setLastTestMessage(persistedMsg);
             p.setLastTestedAt(LocalDateTime.now());
             providerMapper.updateById(p);
 
             res.put("ok", false);
-            res.put("httpStatus", 500);
-            res.put("message", "连接失败：" + e.getMessage());
+            res.put("httpStatus", status);
+            res.put("modelCode", testModelCode);
+            res.put("targetUrl", targetUrl);
+            res.put("availableModels", availableModels);
+            res.put("message", fullMsg.toString());
         }
         return res;
+    }
+
+    public List<String> listRemoteModels(Long providerId) {
+        AiProvider p = providerMapper.selectById(providerId);
+        if (p == null) throw BusinessException.notFound("API 厂商不存在");
+        return llmGateway.listRemoteModels(p, null);
     }
 
     private BigDecimal nvl(BigDecimal v) {
@@ -184,6 +274,14 @@ public class ProviderService {
         private String applyKeyUrl;
         private Boolean enabled;
         private List<ModelItemReq> models;
+    }
+
+    @Data
+    public static class TestProviderReq {
+        private String modelCode;
+        private String baseUrl;
+        private String protocol;
+        private String apiKey;
     }
 
     @Data

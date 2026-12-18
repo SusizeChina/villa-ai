@@ -44,10 +44,20 @@ export default function AdminProvidersPage() {
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [testModelCode, setTestModelCode] = useState("");
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    httpStatus?: number;
+    modelCode?: string;
+    targetUrl?: string;
+    availableModels?: string[];
+    message: string;
+  } | null>(null);
   const [toast, setToast] = useState("");
 
-  async function loadProviders(keepSelectedId?: string) {
+  async function loadProviders(keepSelectedId?: string, preserveTestResult = false) {
     const list = await api.listProviders();
     setProviders(list);
     const target =
@@ -55,7 +65,7 @@ export default function AdminProvidersPage() {
       list.find((p) => p.providerCode === "sub2api") ||
       list[0];
     if (target && !creatingNew) {
-      pickProvider(target);
+      pickProvider(target, preserveTestResult);
     }
   }
 
@@ -64,7 +74,7 @@ export default function AdminProvidersPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function pickProvider(p: AiProviderItem) {
+  function pickProvider(p: AiProviderItem, preserveTestResult = false) {
     setCreatingNew(false);
     setSelected(p);
     setDisplayName(p.displayName);
@@ -73,18 +83,25 @@ export default function AdminProvidersPage() {
     setApiKey("");
     setApplyKeyUrl(p.applyKeyUrl);
     setEnabled(p.enabled);
-    setModels(p.models || []);
-    setTestResult(
-      p.lastTestStatus
-        ? {
-            ok: p.lastTestStatus === "SUCCESS",
-            message:
-              p.lastTestStatus === "SUCCESS"
-                ? `最近测通成功 · 延迟 ${p.lastTestLatency || 0}ms`
-                : "最近测通失败，请检查密钥或 Base URL",
-          }
-        : null
-    );
+    const list = p.models || [];
+    setModels(list);
+    const firstTextModel = list.find((m) => m.capability === "TEXT_LLM" && Boolean(m.enabled)) || list[0];
+    if (!preserveTestResult) {
+      setTestModelCode(firstTextModel?.modelCode || "");
+      setRemoteModels([]);
+      setTestResult(
+        p.lastTestStatus
+          ? {
+              ok: p.lastTestStatus === "SUCCESS",
+              message:
+                p.lastTestMessage ||
+                (p.lastTestStatus === "SUCCESS"
+                  ? `最近测通成功 · 延迟 ${p.lastTestLatency || 0}ms`
+                  : "最近测通失败，请点击「测试连接」查看详细报错"),
+            }
+          : null
+      );
+    }
   }
 
   function startNewCustom() {
@@ -112,23 +129,48 @@ export default function AdminProvidersPage() {
     setTestResult(null);
   }
 
+  function addModelCode(code: string) {
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    if (!models.some((m) => m.modelCode === trimmed)) {
+      setModels((prev) => [
+        ...prev,
+        {
+          modelCode: trimmed,
+          displayName: trimmed,
+          capability: "TEXT_LLM",
+          billingUnit: "PER_1M_TOKENS",
+          inputPriceCny: 2,
+          outputPriceCny: 8,
+          unitPriceCny: 0,
+          displayMultiplier: 1.5,
+          enabled: 1,
+        },
+      ]);
+    }
+    setTestModelCode(trimmed);
+  }
+
   function addModelChip() {
     if (!newModelCode.trim()) return;
-    setModels((prev) => [
-      ...prev,
-      {
-        modelCode: newModelCode.trim(),
-        displayName: newModelCode.trim(),
-        capability: "TEXT_LLM",
-        billingUnit: "PER_1M_TOKENS",
-        inputPriceCny: 2,
-        outputPriceCny: 8,
-        unitPriceCny: 0,
-        displayMultiplier: 1.5,
-        enabled: 1,
-      },
-    ]);
+    addModelCode(newModelCode);
     setNewModelCode("");
+  }
+
+  async function handleFetchRemoteModels() {
+    if (!selected) return;
+    setFetchingModels(true);
+    try {
+      const list = await api.fetchRemoteModels(selected.id);
+      setRemoteModels(list);
+      setToast(list.length > 0 ? `已拉取到 ${list.length} 个可用模型，点击即可添加并测通` : "远程接口未返回可用模型列表");
+      setTimeout(() => setToast(""), 3200);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : "拉取远程模型失败");
+      setTimeout(() => setToast(""), 3600);
+    } finally {
+      setFetchingModels(false);
+    }
   }
 
   function updateModelField(idx: number, field: keyof AiModelItem, val: string | number) {
@@ -173,9 +215,17 @@ export default function AdminProvidersPage() {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await api.testProvider(selected.id);
+      const res = await api.testProvider(selected.id, {
+        modelCode: testModelCode || undefined,
+        baseUrl: baseUrl.trim() || undefined,
+        protocol,
+        apiKey: apiKey.trim() || undefined,
+      });
       setTestResult(res);
-      await loadProviders(selected.id);
+      if (res.availableModels && res.availableModels.length > 0) {
+        setRemoteModels(res.availableModels);
+      }
+      await loadProviders(selected.id, true);
     } catch (e: unknown) {
       setTestResult({ ok: false, message: e instanceof Error ? e.message : "测通失败" });
     } finally {
@@ -378,9 +428,38 @@ export default function AdminProvidersPage() {
 
               {/* Models & Pricing Editor */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800">旗下模型与费用单价（¥ / 百万 Token 或 ¥ / 条）</span>
+                  {!creatingNew && selected && (
+                    <button
+                      type="button"
+                      disabled={fetchingModels}
+                      onClick={handleFetchRemoteModels}
+                      className="rounded-md bg-white px-2 py-1 text-[11px] font-medium text-[#4F46E5] ring-1 ring-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      {fetchingModels ? "拉取中..." : "拉取可用模型"}
+                    </button>
+                  )}
                 </div>
+                {remoteModels.length > 0 && (
+                  <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-2">
+                    <div className="mb-1 text-[11px] font-medium text-indigo-700">
+                      远程接口返回的可用模型（点击即可添加并设为测通模型）：
+                    </div>
+                    <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                      {remoteModels.slice(0, 24).map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => addModelCode(code)}
+                          className="rounded bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200 hover:bg-indigo-600 hover:text-white"
+                        >
+                          + {code}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
                   {models.map((m, idx) => (
                     <div key={`${m.modelCode}-${idx}`} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
@@ -452,14 +531,43 @@ export default function AdminProvidersPage() {
                 </div>
               </div>
 
+              {!creatingNew && models.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 text-xs font-medium text-slate-600">测通模型</span>
+                  <select
+                    value={testModelCode}
+                    onChange={(e) => setTestModelCode(e.target.value)}
+                    className="h-9 flex-1 rounded-[10px] border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-800"
+                  >
+                    {models.map((m, idx) => (
+                      <option key={`${m.modelCode}-${idx}`} value={m.modelCode}>
+                        {m.modelCode} ({m.capability})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {testResult && (
                 <div
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium ${
+                  className={`space-y-1 rounded-lg px-3 py-2.5 text-xs font-medium ${
                     testResult.ok ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"
                   }`}
                 >
-                  {testResult.ok ? <Check className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
-                  {testResult.message}
+                  <div className="flex items-start gap-2">
+                    {testResult.ok ? (
+                      <Check className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span className="break-all whitespace-pre-wrap">{testResult.message}</span>
+                  </div>
+                  {testResult.targetUrl && (
+                    <div className="pl-6 font-mono text-[10px] opacity-75 break-all">
+                      请求地址：{testResult.targetUrl}
+                      {testResult.httpStatus ? ` · HTTP ${testResult.httpStatus}` : ""}
+                    </div>
+                  )}
                 </div>
               )}
 

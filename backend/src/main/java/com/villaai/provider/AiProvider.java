@@ -26,6 +26,7 @@ public class AiProvider {
     private Integer enabled;
     private String lastTestStatus;
     private Integer lastTestLatency;
+    private String lastTestMessage;
     private LocalDateTime lastTestedAt;
     private Integer sortOrder;
     @TableField(fill = FieldFill.INSERT)

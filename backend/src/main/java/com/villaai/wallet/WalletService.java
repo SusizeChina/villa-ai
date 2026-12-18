@@ -16,7 +16,6 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class WalletService {
-    private static final int MAX_OPTIMISTIC_RETRIES = 5;
     private final UserWalletMapper walletMapper;
     private final WalletTxMapper txMapper;
 
@@ -38,30 +37,38 @@ public class WalletService {
         return created;
     }
 
+    /**
+     * 在事务内使用 InnoDB 唯一索引行锁（SELECT ... FOR UPDATE）读取最新已提交余额，
+     * 彻底避免高并发虚拟线程在 REPEATABLE READ 快照下发生漏退或超扣。
+     */
+    private UserWallet lockWalletForUpdate(Long userId) {
+        UserWallet w = walletMapper.selectByUserIdForUpdate(userId);
+        if (w != null) {
+            return w;
+        }
+        getOrCreateWallet(userId);
+        UserWallet locked = walletMapper.selectByUserIdForUpdate(userId);
+        return locked != null ? locked : getOrCreateWallet(userId);
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public WalletTx recharge(Long userId, String txType, BigDecimal amountCny, Long operatorId, String remark) {
         if (amountCny == null || amountCny.compareTo(BigDecimal.ZERO) == 0) {
             throw new BusinessException("变动金额不能为 0");
         }
         BigDecimal delta = amountCny.setScale(6, RoundingMode.HALF_UP);
-        for (int attempt = 0; attempt < MAX_OPTIMISTIC_RETRIES; attempt++) {
-            UserWallet w = getOrCreateWallet(userId);
-            BigDecimal before = w.getBalanceCny();
-            BigDecimal after = before.add(delta).setScale(6, RoundingMode.HALF_UP);
-            if (after.compareTo(BigDecimal.ZERO) < 0 && w.getAllowOverdraft() == 0) {
-                throw new BusinessException("调账后余额不能为负数");
-            }
-            w.setBalanceCny(after);
-            if ("RECHARGE".equals(txType) || "GIFT".equals(txType)) {
-                if (delta.compareTo(BigDecimal.ZERO) > 0) {
-                    w.setTotalRechargedCny(w.getTotalRechargedCny().add(delta).setScale(6, RoundingMode.HALF_UP));
-                }
-            }
-            if (walletMapper.updateById(w) > 0) {
-                return recordTx(w.getId(), userId, txType, delta, before, after, null, operatorId, remark);
-            }
+        UserWallet w = lockWalletForUpdate(userId);
+        BigDecimal before = w.getBalanceCny();
+        BigDecimal after = before.add(delta).setScale(6, RoundingMode.HALF_UP);
+        if (after.compareTo(BigDecimal.ZERO) < 0 && w.getAllowOverdraft() == 0) {
+            throw new BusinessException("调账后余额不能为负数");
         }
-        throw new BusinessException("钱包并发更新冲突，请重试");
+        w.setBalanceCny(after);
+        if (("RECHARGE".equals(txType) || "GIFT".equals(txType)) && delta.compareTo(BigDecimal.ZERO) > 0) {
+            w.setTotalRechargedCny(w.getTotalRechargedCny().add(delta).setScale(6, RoundingMode.HALF_UP));
+        }
+        walletMapper.updateById(w);
+        return recordTx(w.getId(), userId, txType, delta, before, after, null, operatorId, remark);
     }
 
     /**
@@ -73,22 +80,17 @@ public class WalletService {
         if (amount.compareTo(BigDecimal.ZERO) == 0) {
             return;
         }
-        for (int attempt = 0; attempt < MAX_OPTIMISTIC_RETRIES; attempt++) {
-            UserWallet w = getOrCreateWallet(userId);
-            BigDecimal before = w.getBalanceCny();
-            if (w.getAllowOverdraft() == 0 && before.compareTo(amount) < 0) {
-                throw new BusinessException("余额不足（当前可用 ¥" + before.setScale(2, RoundingMode.HALF_UP)
-                        + "，本次预计需要 ¥" + amount.setScale(2, RoundingMode.HALF_UP) + "），请联系管理员充值");
-            }
-            BigDecimal after = before.subtract(amount).setScale(6, RoundingMode.HALF_UP);
-            w.setBalanceCny(after);
-            w.setFrozenCny(w.getFrozenCny().add(amount).setScale(6, RoundingMode.HALF_UP));
-            if (walletMapper.updateById(w) > 0) {
-                recordTx(w.getId(), userId, "FREEZE", amount.negate(), before, after, taskId, null, "生成任务预冻结算力额度");
-                return;
-            }
+        UserWallet w = lockWalletForUpdate(userId);
+        BigDecimal before = w.getBalanceCny();
+        if (w.getAllowOverdraft() == 0 && before.compareTo(amount) < 0) {
+            throw new BusinessException("余额不足（当前可用 ¥" + before.setScale(2, RoundingMode.HALF_UP)
+                    + "，本次预计需要 ¥" + amount.setScale(2, RoundingMode.HALF_UP) + "），请联系管理员充值");
         }
-        throw new BusinessException("钱包并发冻结失败，请重试");
+        BigDecimal after = before.subtract(amount).setScale(6, RoundingMode.HALF_UP);
+        w.setBalanceCny(after);
+        w.setFrozenCny(w.getFrozenCny().add(amount).setScale(6, RoundingMode.HALF_UP));
+        walletMapper.updateById(w);
+        recordTx(w.getId(), userId, "FREEZE", amount.negate(), before, after, taskId, null, "生成任务预冻结算力额度");
     }
 
     /**
@@ -99,32 +101,28 @@ public class WalletService {
     public UserWallet settleTask(Long userId, Long taskId, BigDecimal frozenCny, BigDecimal actualBilledCny) {
         BigDecimal frozen = frozenCny == null ? BigDecimal.ZERO : frozenCny.setScale(6, RoundingMode.HALF_UP);
         BigDecimal actual = actualBilledCny == null ? BigDecimal.ZERO : actualBilledCny.setScale(6, RoundingMode.HALF_UP);
-        BigDecimal diff = frozen.subtract(actual).setScale(6, RoundingMode.HALF_UP); // >0 需退款, <0 需补扣
+        BigDecimal diff = frozen.subtract(actual).setScale(6, RoundingMode.HALF_UP);
 
-        for (int attempt = 0; attempt < MAX_OPTIMISTIC_RETRIES; attempt++) {
-            UserWallet w = getOrCreateWallet(userId);
-            BigDecimal before = w.getBalanceCny();
-            BigDecimal newFrozen = w.getFrozenCny().subtract(frozen).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP);
-            BigDecimal after = before.add(diff).setScale(6, RoundingMode.HALF_UP);
+        UserWallet w = lockWalletForUpdate(userId);
+        BigDecimal before = w.getBalanceCny();
+        BigDecimal newFrozen = w.getFrozenCny().subtract(frozen).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP);
+        BigDecimal after = before.add(diff).setScale(6, RoundingMode.HALF_UP);
 
-            w.setFrozenCny(newFrozen);
-            w.setBalanceCny(after);
-            w.setTotalConsumedCny(w.getTotalConsumedCny().add(actual).setScale(6, RoundingMode.HALF_UP));
+        w.setFrozenCny(newFrozen);
+        w.setBalanceCny(after);
+        w.setTotalConsumedCny(w.getTotalConsumedCny().add(actual).setScale(6, RoundingMode.HALF_UP));
+        walletMapper.updateById(w);
 
-            if (walletMapper.updateById(w) > 0) {
-                recordTx(w.getId(), userId, "CONSUME", actual.negate(), before, before, taskId, null,
-                        "任务完成按实消耗结算 ¥" + actual.setScale(4, RoundingMode.HALF_UP));
-                if (diff.compareTo(BigDecimal.ZERO) > 0) {
-                    recordTx(w.getId(), userId, "UNFREEZE_REFUND", diff, before, after, taskId, null,
-                            "任务预冻差额自动退回");
-                } else if (diff.compareTo(BigDecimal.ZERO) < 0) {
-                    recordTx(w.getId(), userId, "CONSUME", diff, before, after, taskId, null,
-                            "任务实耗超出预估补扣差额");
-                }
-                return w;
-            }
+        recordTx(w.getId(), userId, "CONSUME", actual.negate(), before, before, taskId, null,
+                "任务完成按实消耗结算 ¥" + actual.setScale(4, RoundingMode.HALF_UP));
+        if (diff.compareTo(BigDecimal.ZERO) > 0) {
+            recordTx(w.getId(), userId, "UNFREEZE_REFUND", diff, before, after, taskId, null,
+                    "任务预冻差额自动退回");
+        } else if (diff.compareTo(BigDecimal.ZERO) < 0) {
+            recordTx(w.getId(), userId, "CONSUME", diff, before, after, taskId, null,
+                    "任务实耗超出预估补扣差额");
         }
-        throw new BusinessException("钱包结算并发冲突");
+        return w;
     }
 
     /**
@@ -136,22 +134,19 @@ public class WalletService {
             return;
         }
         BigDecimal frozen = frozenCny.setScale(6, RoundingMode.HALF_UP);
-        for (int attempt = 0; attempt < MAX_OPTIMISTIC_RETRIES; attempt++) {
-            UserWallet w = getOrCreateWallet(userId);
-            BigDecimal before = w.getBalanceCny();
-            BigDecimal after = before.add(frozen).setScale(6, RoundingMode.HALF_UP);
-            w.setFrozenCny(w.getFrozenCny().subtract(frozen).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP));
-            w.setBalanceCny(after);
-            if (walletMapper.updateById(w) > 0) {
-                recordTx(w.getId(), userId, "UNFREEZE_REFUND", frozen, before, after, taskId, null,
-                        "任务失败全额退款：" + reason);
-                return;
-            }
-        }
+        UserWallet w = lockWalletForUpdate(userId);
+        BigDecimal before = w.getBalanceCny();
+        BigDecimal after = before.add(frozen).setScale(6, RoundingMode.HALF_UP);
+        w.setFrozenCny(w.getFrozenCny().subtract(frozen).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP));
+        w.setBalanceCny(after);
+        walletMapper.updateById(w);
+        recordTx(w.getId(), userId, "UNFREEZE_REFUND", frozen, before, after, taskId, null,
+                "任务失败全额退款：" + reason);
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void setAllowOverdraft(Long userId, boolean allow) {
-        UserWallet w = getOrCreateWallet(userId);
+        UserWallet w = lockWalletForUpdate(userId);
         w.setAllowOverdraft(allow ? 1 : 0);
         walletMapper.updateById(w);
     }

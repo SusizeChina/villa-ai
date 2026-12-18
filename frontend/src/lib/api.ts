@@ -124,6 +124,7 @@ export interface AiProviderItem {
   enabled: boolean;
   lastTestStatus?: string;
   lastTestLatency?: number;
+  lastTestMessage?: string;
   lastTestedAt?: string;
   models: AiModelItem[];
 }
@@ -296,10 +297,23 @@ export const api = {
     request<AiProviderItem>("/admin/providers", { method: "POST", body: JSON.stringify(payload) }),
   updateProvider: (id: string, payload: Record<string, unknown>) =>
     request<AiProviderItem>(`/admin/providers/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
-  testProvider: (id: string) =>
-    request<{ ok: boolean; httpStatus?: number; latencyMs?: number; message: string }>(`/admin/providers/${id}/test`, {
+  testProvider: (
+    id: string,
+    payload?: { modelCode?: string; baseUrl?: string; protocol?: string; apiKey?: string }
+  ) =>
+    request<{
+      ok: boolean;
+      httpStatus?: number;
+      latencyMs?: number;
+      modelCode?: string;
+      targetUrl?: string;
+      availableModels?: string[];
+      message: string;
+    }>(`/admin/providers/${id}/test`, {
       method: "POST",
+      body: JSON.stringify(payload || {}),
     }),
+  fetchRemoteModels: (id: string) => request<string[]>(`/admin/providers/${id}/remote-models`),
 
   // Admin Prompts
   listAdminPrompts: () => request<AdminPromptItem[]>("/admin/prompts"),

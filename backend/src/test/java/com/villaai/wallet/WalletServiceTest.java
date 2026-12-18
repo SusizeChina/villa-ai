@@ -1,6 +1,5 @@
 package com.villaai.wallet;
 
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.villaai.common.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +45,7 @@ class WalletServiceTest {
 
     @Test
     void freezeForTask_rejectsWhenInsufficientBalanceAndNoOverdraft() {
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> walletService.freezeForTask(1001L, 9001L, new BigDecimal("1.50")));
@@ -58,7 +57,7 @@ class WalletServiceTest {
     @Test
     void freezeForTask_succeedsWhenOverdraftAllowed() {
         wallet.setAllowOverdraft(1);
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
         when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
         walletService.freezeForTask(1001L, 9001L, new BigDecimal("2.50"));
@@ -69,26 +68,15 @@ class WalletServiceTest {
     }
 
     @Test
-    void freezeForTask_retriesOnOptimisticLockConflictAndSucceeds() {
-        UserWallet secondRead = new UserWallet();
-        secondRead.setId(5001L);
-        secondRead.setUserId(1001L);
-        secondRead.setBalanceCny(new BigDecimal("1.000000"));
-        secondRead.setFrozenCny(new BigDecimal("0.000000"));
-        secondRead.setTotalRechargedCny(new BigDecimal("10.000000"));
-        secondRead.setTotalConsumedCny(new BigDecimal("9.000000"));
-        secondRead.setAllowOverdraft(0);
-        secondRead.setVersion(2);
-
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet, secondRead);
-        // 首次乐观锁更新冲突返回 0，第二次重试成功返回 1
-        when(walletMapper.updateById(any(UserWallet.class))).thenReturn(0, 1);
+    void freezeForTask_usesRowLockAndRecordsFreezeTx() {
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
+        when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
         walletService.freezeForTask(1001L, 9001L, new BigDecimal("0.80"));
 
-        assertEquals(new BigDecimal("0.200000"), secondRead.getBalanceCny());
-        assertEquals(new BigDecimal("0.800000"), secondRead.getFrozenCny());
-        verify(walletMapper, times(2)).updateById(any(UserWallet.class));
+        assertEquals(new BigDecimal("0.200000"), wallet.getBalanceCny());
+        assertEquals(new BigDecimal("0.800000"), wallet.getFrozenCny());
+        verify(walletMapper, times(1)).selectByUserIdForUpdate(1001L);
 
         ArgumentCaptor<WalletTx> txCap = ArgumentCaptor.forClass(WalletTx.class);
         verify(txMapper, times(1)).insert(txCap.capture());
@@ -100,10 +88,9 @@ class WalletServiceTest {
     void settleTask_refundsExcessFrozenAmountAccurately() {
         wallet.setBalanceCny(new BigDecimal("0.200000"));
         wallet.setFrozenCny(new BigDecimal("0.800000"));
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
         when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
-        // 预冻 0.80，实际消耗 0.112，应退回 0.688，最终可用余额 0.888000
         UserWallet settled = walletService.settleTask(1001L, 9001L,
                 new BigDecimal("0.800000"), new BigDecimal("0.112000"));
 
@@ -123,7 +110,7 @@ class WalletServiceTest {
     void settleTask_chargesExtraWhenActualExceedsFrozen() {
         wallet.setBalanceCny(new BigDecimal("0.900000"));
         wallet.setFrozenCny(new BigDecimal("0.100000"));
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
         when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
         UserWallet settled = walletService.settleTask(1001L, 9002L,
@@ -138,7 +125,7 @@ class WalletServiceTest {
     void refundTask_restoresFullFrozenAmountOnFailure() {
         wallet.setBalanceCny(new BigDecimal("0.200000"));
         wallet.setFrozenCny(new BigDecimal("0.800000"));
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
         when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
         walletService.refundTask(1001L, 9003L, new BigDecimal("0.800000"), "FFmpeg timeout");
@@ -157,7 +144,7 @@ class WalletServiceTest {
         assertThrows(BusinessException.class,
                 () -> walletService.recharge(1001L, "RECHARGE", BigDecimal.ZERO, 1L, "zero"));
 
-        when(walletMapper.selectOne(any(Wrapper.class))).thenReturn(wallet);
+        when(walletMapper.selectByUserIdForUpdate(1001L)).thenReturn(wallet);
         when(walletMapper.updateById(any(UserWallet.class))).thenReturn(1);
 
         WalletTx tx = walletService.recharge(1001L, "RECHARGE", new BigDecimal("200.00"), 1L, "首充");
