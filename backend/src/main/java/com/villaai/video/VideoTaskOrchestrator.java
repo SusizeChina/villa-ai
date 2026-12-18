@@ -26,6 +26,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -33,6 +35,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
@@ -57,6 +60,7 @@ public class VideoTaskOrchestrator {
     private final ObjectMapper objectMapper;
 
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Set<Long> activeTaskIds = ConcurrentHashMap.newKeySet();
     private Semaphore renderSemaphore;
 
     @PostConstruct
@@ -122,10 +126,9 @@ public class VideoTaskOrchestrator {
             throw e instanceof BusinessException be ? be : new BusinessException("提交生成任务失败：" + e.getMessage());
         }
 
-        // 3. 在虚拟线程中异步执行批次内的每条任务
-        for (VideoTask task : created) {
-            virtualExecutor.submit(() -> executeTask(task.getId()));
-        }
+        // 3. 必须在数据库事务 COMMIT 之后再投递给虚拟线程，避免子线程查不到未提交的 video_task 记录
+        List<Long> taskIds = created.stream().map(VideoTask::getId).toList();
+        dispatchAfterCommit(taskIds);
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("batchId", batchId);
@@ -150,15 +153,64 @@ public class VideoTaskOrchestrator {
         task.setStatusMessage("重新排队执行中...");
         task.setFrozenCny(est);
         taskMapper.updateById(task);
-        virtualExecutor.submit(() -> executeTask(task.getId()));
+        dispatchAfterCommit(List.of(task.getId()));
+    }
+
+    private void dispatchAfterCommit(List<Long> taskIds) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    taskIds.forEach(VideoTaskOrchestrator.this::dispatchAsync);
+                }
+            });
+        } else {
+            taskIds.forEach(this::dispatchAsync);
+        }
+    }
+
+    public boolean dispatchAsync(Long taskId) {
+        if (taskId == null || !activeTaskIds.add(taskId)) {
+            return false;
+        }
+        virtualExecutor.submit(() -> executeTask(taskId));
+        return true;
+    }
+
+    /**
+     * 兜底扫表调度（每 10 秒）：捞起服务重启或异常滞留超过 5 秒的 PENDING 任务，杜绝永久卡排队。
+     */
+    @Scheduled(fixedDelay = 10000, initialDelay = 5000)
+    public int pollPendingTasks() {
+        List<VideoTask> stuck = taskMapper.selectList(new LambdaQueryWrapper<VideoTask>()
+                .eq(VideoTask::getStatus, "PENDING")
+                .le(VideoTask::getUpdatedAt, LocalDateTime.now().minusSeconds(5))
+                .orderByAsc(VideoTask::getCreatedAt)
+                .last("LIMIT 10"));
+        int dispatched = 0;
+        for (VideoTask t : stuck) {
+            if (dispatchAsync(t.getId())) {
+                log.info("Recovered pending video task from DB poller: {}", t.getTaskNo());
+                dispatched++;
+            }
+        }
+        return dispatched;
     }
 
     private void executeTask(Long taskId) {
-        VideoTask task = taskMapper.selectById(taskId);
-        if (task == null) return;
         long startMs = System.currentTimeMillis();
         boolean acquired = false;
+        VideoTask task = null;
         try {
+            task = taskMapper.selectById(taskId);
+            if (task == null) {
+                log.warn("Video task {} not found in DB, skipping execution", taskId);
+                return;
+            }
+            if (!"PENDING".equals(task.getStatus())) {
+                return;
+            }
+            log.info("Starting video task {} (engine={}, user={})", task.getTaskNo(), task.getEngineType(), task.getUserId());
             if ("FFMPEG_MASHUP".equalsIgnoreCase(task.getEngineType())) {
                 renderSemaphore.acquire();
                 acquired = true;
@@ -209,20 +261,21 @@ public class VideoTaskOrchestrator {
 
             // 检测同批次任务是否全部结束，合并只发 1 条完成短信通知
             checkAndNotifyBatchDone(task.getBatchId(), task.getUserId(), retentionHours);
-        } catch (Exception e) {
-            log.error("Task {} failed: {}", task.getTaskNo(), e.getMessage());
-            task = taskMapper.selectById(taskId);
-            if (task != null) {
-                task.setStatus("FAILED");
-                task.setProgressPct(0);
-                String msg = e.getMessage() != null ? e.getMessage() : "未知生成错误";
-                task.setStatusMessage(msg.length() > 240 ? msg.substring(0, 240) : msg);
-                task.setDurationMs((int) (System.currentTimeMillis() - startMs));
-                taskMapper.updateById(task);
-                walletService.refundTask(task.getUserId(), task.getId(), task.getFrozenCny(), task.getStatusMessage());
-                authService.releaseDailyQuota(task.getUserId(), 1);
+        } catch (Throwable e) {
+            log.error("Task {} failed: {}", task != null ? task.getTaskNo() : taskId, e.getMessage(), e);
+            VideoTask latest = taskMapper.selectById(taskId);
+            if (latest != null) {
+                latest.setStatus("FAILED");
+                latest.setProgressPct(0);
+                String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                latest.setStatusMessage(msg.length() > 240 ? msg.substring(0, 240) : msg);
+                latest.setDurationMs((int) (System.currentTimeMillis() - startMs));
+                taskMapper.updateById(latest);
+                walletService.refundTask(latest.getUserId(), latest.getId(), latest.getFrozenCny(), latest.getStatusMessage());
+                authService.releaseDailyQuota(latest.getUserId(), 1);
             }
         } finally {
+            activeTaskIds.remove(taskId);
             if (acquired) {
                 renderSemaphore.release();
             }

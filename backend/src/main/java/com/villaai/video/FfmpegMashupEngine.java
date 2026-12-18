@@ -168,17 +168,19 @@ public class FfmpegMashupEngine {
         cmd.add("-y");
 
         if ("IMAGE".equalsIgnoreCase(mediaType)) {
-            // 静态别墅效果图：Ken Burns 缓慢推进运镜转为 1080x1920 @ 30fps
-            cmd.add("-loop");
-            cmd.add("1");
-            cmd.add("-t");
-            cmd.add(String.valueOf(durationSec));
+            // 静态别墅效果图：单帧输入直接交给 zoompan 展开为 durationSec*30 帧（严禁叠加 -loop 1 避免帧数平方爆炸）
             cmd.add("-i");
             cmd.add(src.toAbsolutePath().toString());
             vf = String.format(Locale.US,
                     "scale=%d:%d:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0008,1.12)':d=%d:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,%s,format=yuv420p",
                     scaledW, scaledH, durationSec * 30, eqFilter);
+            cmd.add("-vf");
+            cmd.add(vf);
+            cmd.add("-t");
+            cmd.add(String.valueOf(durationSec));
         } else {
+            cmd.add("-stream_loop");
+            cmd.add("-1");
             cmd.add("-i");
             cmd.add(src.toAbsolutePath().toString());
             cmd.add("-t");
@@ -186,9 +188,9 @@ public class FfmpegMashupEngine {
             vf = String.format(Locale.US,
                     "setpts=%.3f*PTS,scale=%d:%d:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,%s,format=yuv420p",
                     1.0 / speed, scaledW, scaledH, eqFilter);
+            cmd.add("-vf");
+            cmd.add(vf);
         }
-        cmd.add("-vf");
-        cmd.add(vf);
         cmd.add("-an");
         cmd.add("-c:v");
         cmd.add("libx264");

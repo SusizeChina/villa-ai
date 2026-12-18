@@ -98,6 +98,38 @@ class ProviderPromptBillingTest {
     }
 
     @Test
+    void testConnection_returnsRealHttpStatusAndAvailableModelsOn404() {
+        AiProvider p = new AiProvider();
+        p.setId(2004L);
+        p.setProviderCode("sub2api");
+        p.setDisplayName("Sub2API");
+        p.setProtocol("OPENAI_COMPAT");
+        p.setBaseUrl("https://ai.lihq.chat/v1");
+        p.setApiKeyEncrypted(crypto.encrypt("sk-test-1234"));
+        when(providerMapper.selectById(2004L)).thenReturn(p);
+        when(llmGateway.resolveEndpointUrl(any(), eq("claude-sonnet-4-20250514")))
+                .thenReturn("https://ai.lihq.chat/v1/chat/completions");
+        when(llmGateway.chat(any(), any(), anyString(), anyString()))
+                .thenThrow(new LlmApiException(404, "https://ai.lihq.chat/v1/chat/completions",
+                        "claude-sonnet-4-20250514", "{\"error\":{\"type\":\"model_not_found\"}}",
+                        "HTTP 404（模型 claude-sonnet-4-20250514）：Model not supported in this group", null));
+        when(llmGateway.listRemoteModels(any(), isNull())).thenReturn(List.of("gpt-4o", "gpt-5.2"));
+
+        ProviderService.TestProviderReq req = new ProviderService.TestProviderReq();
+        req.setModelCode("claude-sonnet-4-20250514");
+        Map<String, Object> res = providerService.testConnection(2004L, req);
+
+        assertEquals(false, res.get("ok"));
+        assertEquals(404, res.get("httpStatus"));
+        assertEquals("claude-sonnet-4-20250514", res.get("modelCode"));
+        assertEquals(List.of("gpt-4o", "gpt-5.2"), res.get("availableModels"));
+        assertTrue(res.get("message").toString().contains("gpt-4o"));
+        assertEquals("FAILED", p.getLastTestStatus());
+        assertNotNull(p.getLastTestMessage());
+        assertTrue(p.getLastTestMessage().contains("HTTP 404"));
+    }
+
+    @Test
     void listPublishedForUser_strictlyStripsSystemPrompt() {
         PromptTemplate tpl = new PromptTemplate();
         tpl.setId(3001L);

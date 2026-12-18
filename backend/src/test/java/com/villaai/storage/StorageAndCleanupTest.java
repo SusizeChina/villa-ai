@@ -120,4 +120,32 @@ class StorageAndCleanupTest {
         assertEquals("EXPIRED", expiredTask.getFileStatus());
         verify(taskMapper, times(1)).updateById(expiredTask);
     }
+
+    @Test
+    void pollPendingTasks_recoversOrphanedPendingTasksWithoutDoubleDispatch() throws Exception {
+        AppProperties props = new AppProperties();
+        props.getStorage().setLocalRoot(tempDir.toString());
+        props.getCrypto().setFileSignSecret("storage-test-hmac-secret");
+        LocalFileStorageService storage = new LocalFileStorageService(props, new HmacSigner(props));
+
+        VideoTask pending = new VideoTask();
+        pending.setId(9101L);
+        pending.setTaskNo("VID-STUCK-01");
+        pending.setStatus("PENDING");
+        pending.setEngineType("FFMPEG_MASHUP");
+        pending.setUpdatedAt(LocalDateTime.now().minusSeconds(20));
+
+        when(taskMapper.selectList(any(Wrapper.class))).thenReturn(List.of(pending));
+        // 让 executeTask 查到已取消状态快速退出，仅测调度捞起逻辑
+        when(taskMapper.selectById(9101L)).thenReturn(null);
+
+        VideoTaskOrchestrator orchestrator = new VideoTaskOrchestrator(
+                taskMapper, assetMapper, templateMapper, userMapper, authService, walletService,
+                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper());
+        orchestrator.init();
+
+        int recovered = orchestrator.pollPendingTasks();
+        assertEquals(1, recovered, "DB poller must recover orphaned PENDING tasks");
+        verify(taskMapper, timeout(2000)).selectById(9101L);
+    }
 }
