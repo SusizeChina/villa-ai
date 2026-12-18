@@ -1,0 +1,9 @@
+.git
+.env
+.idea
+data
+backend/target
+frontend/node_modules
+frontend/.next
+frontend/out
+*.log

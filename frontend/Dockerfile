@@ -1,8 +1,9 @@
 # Stage 1: Build Next.js static export (out/)
 FROM node:22-alpine AS builder
 WORKDIR /app
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --no-audit --no-fund
+RUN npm install --registry=${NPM_REGISTRY} --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 

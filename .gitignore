@@ -2,9 +2,9 @@
 .env
 *.local
 
-# Data & storage
-data/
-storage/
+# Data & storage (leading slash ensures only repo-root runtime dirs are ignored, NOT Java packages like com/villaai/storage/)
+/data/
+/storage/
 
 # Java / Maven
 backend/target/
