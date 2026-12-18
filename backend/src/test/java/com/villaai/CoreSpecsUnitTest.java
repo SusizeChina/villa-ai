@@ -110,4 +110,15 @@ class CoreSpecsUnitTest {
         assertTrue(signer.verify("temp:1001:1999999999", sig));
         assertFalse(signer.verify("temp:1002:1999999999", sig));
     }
+
+    @Test
+    void testMapperScanCoversAllRootAndSubpackageMappers() {
+        org.mybatis.spring.annotation.MapperScan scan =
+                VillaAiApplication.class.getAnnotation(org.mybatis.spring.annotation.MapperScan.class);
+        assertNotNull(scan, "VillaAiApplication must declare @MapperScan");
+        boolean coversRoot = java.util.Arrays.asList(scan.basePackages()).contains("com.villaai")
+                || java.util.Arrays.asList(scan.value()).contains("com.villaai");
+        assertTrue(coversRoot, "@MapperScan must scan com.villaai root so feature-root Mappers are never missed");
+        assertEquals(org.apache.ibatis.annotations.Mapper.class, scan.annotationClass());
+    }
 }
