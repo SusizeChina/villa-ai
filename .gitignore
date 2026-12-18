@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+*.local
+
+# Data & storage
+data/
+storage/
+
+# Java / Maven
+backend/target/
+backend/.mvn/timing.properties
+*.iml
+.idea/
+
+# Node / Next.js / Capacitor
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/ios/
+frontend/android/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,98 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: villa-ai-backend
+  threads:
+    virtual:
+      enabled: true
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 500MB
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/villa_ai_video?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${SPRING_DATASOURCE_USERNAME:villa_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:ChangeMeAppPwd2026!}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 5s
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+    encoding: UTF-8
+  jackson:
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd HH:mm:ss
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: assign_id
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when_authorized
+
+app:
+  public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:8088}
+  jwt:
+    secret: ${APP_JWT_SECRET:VmlsbGFBaVZlcnlTdHJvbmdKd3RTZWNyZXRLZXkyMDI2MTIxN0ZvclByb2Qh}
+    access-ttl-seconds: ${APP_JWT_ACCESS_TTL_SECONDS:7200}
+    refresh-ttl-seconds: ${APP_JWT_REFRESH_TTL_SECONDS:604800}
+  crypto:
+    master-key: ${APP_CRYPTO_MASTER_KEY:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+    file-sign-secret: ${APP_FILE_SIGN_SECRET:ChangeMeFileHmacSecretKey2026!}
+  storage:
+    type: ${APP_STORAGE_TYPE:local}
+    local-root: ${APP_STORAGE_LOCAL_ROOT:./data/storage}
+    temp-video-retention-hours: ${APP_TEMP_VIDEO_RETENTION_HOURS:24}
+  video:
+    ffmpeg-max-concurrency: ${APP_VIDEO_FFMPEG_MAX_CONCURRENCY:2}
+    ffmpeg-bin: ${APP_VIDEO_FFMPEG_BIN:ffmpeg}
+    ffprobe-bin: ${APP_VIDEO_FFPROBE_BIN:ffprobe}
+    font-path: ${APP_VIDEO_FONT_PATH:/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc}
+  init:
+    admin-username: ${APP_INIT_ADMIN_USERNAME:admin}
+    admin-password: ${APP_INIT_ADMIN_PASSWORD:Admin@123456}
+    demo-user-phone: ${APP_INIT_DEMO_USER_PHONE:13800136210}
+    demo-user-password: ${APP_INIT_DEMO_USER_PASSWORD:User@123456}
+  sms:
+    provider: ${APP_SMS_PROVIDER:mock}
+    aliyun-access-key-id: ${APP_SMS_ALIYUN_ACCESS_KEY_ID:}
+    aliyun-access-key-secret: ${APP_SMS_ALIYUN_ACCESS_KEY_SECRET:}
+    aliyun-sign-name: ${APP_SMS_ALIYUN_SIGN_NAME:乡墅智影}
+    aliyun-tpl-login: ${APP_SMS_ALIYUN_TPL_LOGIN:SMS_000000001}
+    aliyun-tpl-video-done: ${APP_SMS_ALIYUN_TPL_VIDEO_DONE:SMS_000000002}
+    aliyun-tpl-recharge: ${APP_SMS_ALIYUN_TPL_RECHARGE:SMS_000000003}
+    aliyun-tpl-low-balance: ${APP_SMS_ALIYUN_TPL_LOW_BALANCE:SMS_000000004}
+    daily-limit-per-phone: ${APP_SMS_DAILY_LIMIT_PER_PHONE:10}
+    daily-limit-per-ip: ${APP_SMS_DAILY_LIMIT_PER_IP:30}
+    allow-auto-register: ${APP_ALLOW_SMS_AUTO_REGISTER:false}
+  captcha:
+    provider: ${APP_CAPTCHA_PROVIDER:mock}
+    aliyun-app-id: ${APP_CAPTCHA_ALIYUN_APP_ID:}
+    aliyun-access-key-id: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_ID:}
+    aliyun-access-key-secret: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_SECRET:}
+    aliyun-endpoint: ${APP_CAPTCHA_ALIYUN_ENDPOINT:captcha.cn-shanghai.aliyuncs.com}
+    aliyun-prefix: ${APP_CAPTCHA_ALIYUN_PREFIX:}
+    aliyun-scene-id: ${APP_CAPTCHA_ALIYUN_SCENE_ID:}

@@ -1,0 +1,76 @@
+stages:
+  - lint
+  - test
+  - build
+  - deploy
+
+variables:
+  MAVEN_OPTS: "-Dmaven.repo.local=.m2/repository"
+  BACKEND_IMAGE_TAG: "$CI_REGISTRY_IMAGE/backend:$CI_COMMIT_SHORT_SHA"
+  WEB_IMAGE_TAG: "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHORT_SHA"
+
+cache:
+  key: "$CI_COMMIT_REF_SLUG"
+  paths:
+    - .m2/repository
+    - frontend/node_modules/
+
+frontend_lint_and_typecheck:
+  stage: lint
+  image: node:22-alpine
+  script:
+    - cd frontend
+    - npm ci
+    - npm run lint
+    - npx tsc --noEmit
+
+backend_test:
+  stage: test
+  image: maven:3.9.9-eclipse-temurin-21
+  script:
+    - cd backend
+    - mvn -B test
+
+build_and_push_images:
+  stage: build
+  image: docker:27.3
+  services:
+    - docker:27.3-dind
+  only:
+    - main
+    - tags
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build -t "$BACKEND_IMAGE_TAG" -t "$CI_REGISTRY_IMAGE/backend:latest" ./backend
+    - docker build -t "$WEB_IMAGE_TAG" -t "$CI_REGISTRY_IMAGE/web:latest" -f ./frontend/Dockerfile .
+    - docker push "$BACKEND_IMAGE_TAG"
+    - docker push "$CI_REGISTRY_IMAGE/backend:latest"
+    - docker push "$WEB_IMAGE_TAG"
+    - docker push "$CI_REGISTRY_IMAGE/web:latest"
+
+deploy_production:
+  stage: deploy
+  image: alpine:3.20
+  only:
+    - main
+  when: manual
+  before_script:
+    - apk add --no-cache openssh-client curl
+    - mkdir -p ~/.ssh
+    - echo "$DEPLOY_SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+    - chmod 600 ~/.ssh/id_rsa
+    - ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+  script:
+    - |
+      ssh "$DEPLOY_USER@$DEPLOY_HOST" "
+        set -e
+        cd $DEPLOY_APP_DIR
+        git pull origin main
+        export BACKEND_IMAGE=$BACKEND_IMAGE_TAG
+        export WEB_IMAGE=$WEB_IMAGE_TAG
+        docker compose --env-file .env pull
+        docker compose --env-file .env up -d --remove-orphans
+        sleep 10
+        curl -sf http://localhost:\${WEB_PORT:-8088}/actuator/health
+      "

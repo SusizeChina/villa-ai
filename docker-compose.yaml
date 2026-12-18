@@ -1,0 +1,134 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: villa-ai-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-authentication-plugin=mysql_native_password
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - villa-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: villa-ai-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - villa-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: ${BACKEND_IMAGE:-villa-ai-backend:latest}
+    container_name: villa-ai-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      APP_PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
+      APP_JWT_SECRET: ${JWT_SECRET}
+      APP_JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-7200}
+      APP_JWT_REFRESH_TTL_SECONDS: ${JWT_REFRESH_TTL_SECONDS:-604800}
+      APP_CRYPTO_MASTER_KEY: ${APP_CRYPTO_MASTER_KEY}
+      APP_FILE_SIGN_SECRET: ${FILE_SIGN_SECRET}
+      APP_STORAGE_TYPE: ${STORAGE_TYPE:-local}
+      APP_STORAGE_LOCAL_ROOT: ${STORAGE_LOCAL_ROOT:-/data/storage}
+      APP_TEMP_VIDEO_RETENTION_HOURS: ${TEMP_VIDEO_RETENTION_HOURS:-24}
+      APP_VIDEO_FFMPEG_MAX_CONCURRENCY: ${VIDEO_FFMPEG_MAX_CONCURRENCY:-2}
+      APP_VIDEO_FFMPEG_BIN: ${VIDEO_FFMPEG_BIN:-ffmpeg}
+      APP_VIDEO_FFPROBE_BIN: ${VIDEO_FFPROBE_BIN:-ffprobe}
+      APP_VIDEO_FONT_PATH: ${VIDEO_FONT_PATH:-/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc}
+      APP_INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      APP_INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:-Admin@123456}
+      APP_INIT_DEMO_USER_PHONE: ${INIT_DEMO_USER_PHONE:-13800136210}
+      APP_INIT_DEMO_USER_PASSWORD: ${INIT_DEMO_USER_PASSWORD:-User@123456}
+      APP_SMS_PROVIDER: ${SMS_PROVIDER:-mock}
+      APP_SMS_ALIYUN_ACCESS_KEY_ID: ${ALIYUN_SMS_ACCESS_KEY_ID:-}
+      APP_SMS_ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_SMS_ACCESS_KEY_SECRET:-}
+      APP_SMS_ALIYUN_SIGN_NAME: ${ALIYUN_SMS_SIGN_NAME:-乡墅智影}
+      APP_SMS_ALIYUN_TPL_LOGIN: ${ALIYUN_SMS_TPL_LOGIN:-}
+      APP_SMS_ALIYUN_TPL_VIDEO_DONE: ${ALIYUN_SMS_TPL_VIDEO_DONE:-}
+      APP_SMS_ALIYUN_TPL_RECHARGE: ${ALIYUN_SMS_TPL_RECHARGE:-}
+      APP_SMS_ALIYUN_TPL_LOW_BALANCE: ${ALIYUN_SMS_TPL_LOW_BALANCE:-}
+      APP_SMS_DAILY_LIMIT_PER_PHONE: ${SMS_DAILY_LIMIT_PER_PHONE:-10}
+      APP_SMS_DAILY_LIMIT_PER_IP: ${SMS_DAILY_LIMIT_PER_IP:-30}
+      APP_CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:-mock}
+      APP_CAPTCHA_ALIYUN_APP_ID: ${ALIYUN_CAPTCHA_APP_ID:-}
+      APP_CAPTCHA_ALIYUN_ACCESS_KEY_ID: ${ALIYUN_CAPTCHA_ACCESS_KEY_ID:-}
+      APP_CAPTCHA_ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_CAPTCHA_ACCESS_KEY_SECRET:-}
+      APP_CAPTCHA_ALIYUN_ENDPOINT: ${ALIYUN_CAPTCHA_ENDPOINT:-captcha.cn-shanghai.aliyuncs.com}
+      APP_CAPTCHA_ALIYUN_PREFIX: ${ALIYUN_CAPTCHA_PREFIX:-}
+      APP_CAPTCHA_ALIYUN_SCENE_ID: ${ALIYUN_CAPTCHA_SCENE_ID:-}
+      APP_ALLOW_SMS_AUTO_REGISTER: ${ALLOW_SMS_AUTO_REGISTER:-false}
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - ${STORAGE_HOST_DIR:-./data/storage}:${STORAGE_LOCAL_ROOT:-/data/storage}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - villa-net
+
+  nginx:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: ${WEB_IMAGE:-villa-ai-web:latest}
+    container_name: villa-ai-nginx
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8088}:80"
+    networks:
+      - villa-net
+
+volumes:
+  mysql_data:
+  redis_data:
+
+networks:
+  villa-net:
+    driver: bridge

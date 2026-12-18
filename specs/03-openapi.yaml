@@ -1,0 +1,765 @@
+openapi: 3.1.0
+info:
+  title: 乡墅智影 AI · 短视频批量生成平台 OpenAPI 契约
+  version: 1.0.0
+  description: |
+    SDD SPEC-03 单一接口真源。前后端严格遵循本契约开发与联调。
+    所有受保护接口统一采用 `Authorization: Bearer <accessToken>`，响应统一包裹在 `{ code, message, data, timestamp }` 中。
+
+servers:
+  - url: /api/v1
+    description: 通过 Nginx 统一网关访问的相对 API 根路径
+
+tags:
+  - name: Auth
+    description: 双角色登录、Token 刷新与退出
+  - name: Studio
+    description: 普通用户工作台（素材上传、模板列表、任务生成与下载）
+  - name: PublicDownload
+    description: 手机扫码免登录临时视频预览与下载
+  - name: AdminProviders
+    description: 管理员 · 模型与 API 厂商配置（含 Sub2API 与测通）
+  - name: AdminPrompts
+    description: 管理员 · 预置提示词模板管理与试跑
+  - name: AdminAnalytics
+    description: 管理员 · Token 消耗与视频费用统计看板
+  - name: AdminUsersAndFiles
+    description: 管理员 · RBAC 角色权限、代理钱包充值与临时文件监管
+  - name: AdminAudit
+    description: 管理员 · 敏感操作审计日志查询
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 双角色账号登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, expectedRole]
+              properties:
+                username: { type: string, example: "13800136210" }
+                password: { type: string, format: password }
+                expectedRole: { type: string, enum: [USER, ADMIN] }
+                rememberMe: { type: boolean, default: true }
+      responses:
+        '200':
+          description: 登录成功，返回双 Token 与用户信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+
+  /auth/captcha/config:
+    get:
+      tags: [Auth]
+      summary: 获取阿里云验证码 2.0 前端初始化公共参数（prefix、sceneId、provider 模式，便于静态前端与 App 免重打包）
+      responses:
+        '200':
+          description: 返回 { provider: "aliyun"|"mock", prefix, sceneId }
+
+  /auth/sms/send:
+    post:
+      tags: [Auth]
+      summary: 校验阿里云验证码 2.0 (VerifyIntelligentCaptcha) 及 Redis 频控后，调用阿里云短信发送 6 位登录验证码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, captchaVerifyParam]
+              properties:
+                phone: { type: string, example: "13800136210" }
+                captchaVerifyParam:
+                  type: string
+                  description: "阿里云验证码 2.0 前端 captchaVerifyCallback 返回的原始验证参数串"
+      responses:
+        '200':
+          description: 返回 { captchaResult: true, bizResult: true, cooldownSec: 60 }（严格适配阿里云 2.0 前端弹窗回调规范）
+
+  /auth/login-sms:
+    post:
+      tags: [Auth]
+      summary: 手机号 + 阿里云短信验证码登录（返回双 Token 与 RBAC 权限）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code]
+              properties:
+                phone: { type: string, example: "13800136210" }
+                code: { type: string, example: "482910" }
+                expectedRole: { type: string, enum: [USER, ADMIN], default: USER }
+                rememberMe: { type: boolean, default: true }
+      responses:
+        '200':
+          description: 登录成功，返回 LoginResult
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: 使用 RefreshToken 换取新 AccessToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: 刷新成功
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: 退出登录并吊销当前 Token
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 已退出
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: 获取当前用户信息与今日剩余额度
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 用户资料与额度信息
+
+  # ==================== 普通用户工作台 ====================
+  /studio/assets/upload:
+    post:
+      tags: [Studio]
+      summary: 上传实拍视频或别墅图片素材（支持批量 multipart）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                scope:
+                  type: string
+                  enum: [PRIVATE, SHARED]
+                  default: PRIVATE
+                categoryTag: { type: string, example: "外观实拍" }
+      responses:
+        '200':
+          description: 返回已入库素材元数据列表
+
+  /studio/assets:
+    get:
+      tags: [Studio]
+      summary: 获取个人素材与总部共享素材库列表
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: scope
+          in: query
+          schema: { type: string, enum: [ALL, PRIVATE, SHARED], default: ALL }
+      responses:
+        '200':
+          description: 素材列表
+
+  /studio/assets/{assetId}:
+    delete:
+      tags: [Studio]
+      summary: 删除个人素材
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 删除成功
+
+  /studio/templates:
+    get:
+      tags: [Studio]
+      summary: 获取已上架的管理员预置提示词模板列表（脱敏，不含 systemPrompt）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 模板卡片列表（含变量 schema、引擎类型、展示预估单价）
+
+  /studio/tasks:
+    post:
+      tags: [Studio]
+      summary: 一键提交单条或批量（1~5条）AI 视频生成任务
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [templateId, assetIds, count]
+              properties:
+                templateId: { type: integer, format: int64 }
+                assetIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 12
+                  items: { type: integer, format: int64 }
+                variables:
+                  type: object
+                  additionalProperties: { type: string }
+                  example: { "地区": "湖南长沙", "户型": "二层 120㎡", "造价": "35万毛坯" }
+                count: { type: integer, minimum: 1, maximum: 5, default: 3 }
+                dedupEnabled: { type: boolean, default: true }
+      responses:
+        '200':
+          description: 返回批次 ID、任务列表及预估消耗
+    get:
+      tags: [Studio]
+      summary: 分页查询当前用户的视频生成任务（含进度、文案、Token、费用与临时下载链接）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 10 }
+        - name: batchId
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 任务分页列表
+
+  /studio/tasks/{taskId}/retry:
+    post:
+      tags: [Studio]
+      summary: 对失败的任务发起重试
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 已重新入队
+
+  /studio/tasks/batch-zip:
+    post:
+      tags: [Studio]
+      summary: 将多条已完成且未过期的临时成片打包为 ZIP 流下载
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskIds]
+              properties:
+                taskIds:
+                  type: array
+                  items: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: application/zip 文件流
+
+  /studio/usage/summary:
+    get:
+      tags: [Studio]
+      summary: 普通用户查看个人钱包余额、累计消耗 Token 与费用明细
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 个人钱包余额、充值/扣费流水与汇总明细
+
+  # ==================== 手机扫码临时下载落地页 ====================
+  /public/download/meta:
+    get:
+      tags: [PublicDownload]
+      summary: 校验扫码签名并返回视频元数据、剩余过期时间及抖音文案（免登录）
+      parameters:
+        - name: taskId
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: exp
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: sig
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 成片预览信息与带签名的流地址
+
+  # ==================== 管理员 · 模型与 API 厂商配置 ====================
+  /admin/providers:
+    get:
+      tags: [AdminProviders]
+      summary: 获取全部 API 厂商及旗下模型与单价列表（含官方申请 Key 直达链接）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 厂商与模型树
+    post:
+      tags: [AdminProviders]
+      summary: 新增自定义 OpenAI 兼容或 Sub2API 接口厂商
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderUpsertRequest'
+      responses:
+        '200':
+          description: 创建成功
+
+  /admin/providers/{providerId}:
+    put:
+      tags: [AdminProviders]
+      summary: 更新厂商 Base URL、API Key（留空则不覆盖）、启用状态与模型单价列表
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderUpsertRequest'
+      responses:
+        '200':
+          description: 更新成功
+
+  /admin/providers/{providerId}/test:
+    post:
+      tags: [AdminProviders]
+      summary: 一键测试该厂商 API 连通性与首字延迟
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 返回 { ok, httpStatus, latencyMs, message }
+
+  # ==================== 管理员 · 预置提示词模板管理 ====================
+  /admin/prompts:
+    get:
+      tags: [AdminPrompts]
+      summary: 获取所有预置提示词模板（含草稿、System Prompt 及调用统计）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 模板完整列表
+    post:
+      tags: [AdminPrompts]
+      summary: 创建预置提示词模板
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromptTemplateRequest'
+      responses:
+        '200':
+          description: 创建成功
+
+  /admin/prompts/{templateId}:
+    put:
+      tags: [AdminPrompts]
+      summary: 更新预置提示词模板（含上下架状态）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromptTemplateRequest'
+      responses:
+        '200':
+          description: 更新成功
+
+  /admin/prompts/{templateId}/dry-run:
+    post:
+      tags: [AdminPrompts]
+      summary: 管理员试跑提示词，预览输出 JSON 并精确返回消耗 Token 与单次成本
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                variables:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '200':
+          description: 返回试跑脚本、promptTokens、completionTokens 与 costCny
+
+  # ==================== 管理员 · Token 与费用统计看板 ====================
+  /admin/analytics/overview:
+    get:
+      tags: [AdminAnalytics]
+      summary: 获取统计看板 KPI、每日趋势与厂商占比分布
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, enum: [7, 30, 90], default: 7 }
+        - name: providerId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: userId
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: KPI、dailyTrend 数组与 providerShare 数组
+
+  /admin/analytics/ledger:
+    get:
+      tags: [AdminAnalytics]
+      summary: 分页查询单次视频生成的 Token 与费用审计明细
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: days
+          in: query
+          schema: { type: integer, default: 30 }
+      responses:
+        '200':
+          description: 分页审计明细
+
+  /admin/analytics/export-csv:
+    get:
+      tags: [AdminAnalytics]
+      summary: 导出 Token 与费用账单 CSV
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: text/csv 附件下载
+
+  # ==================== 管理员 · 代理账号与临时文件 ====================
+  /admin/users:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 代理用户列表（含今日已用/上限及累计费用）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 用户列表
+    post:
+      tags: [AdminUsersAndFiles]
+      summary: 新增普通代理账号并设置每日额度
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 创建成功
+
+  /admin/users/{userId}:
+    put:
+      tags: [AdminUsersAndFiles]
+      summary: 修改代理状态（禁用立即踢下线）、角色绑定或每日额度
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, description: "雪花ID字符串" }
+      responses:
+        '200':
+          description: 更新成功
+
+  /admin/users/{userId}/wallet/recharge:
+    post:
+      tags: [AdminUsersAndFiles]
+      summary: 管理员为指定用户钱包充值、赠送额度或人工调账（写 wallet_tx + sys_audit_log）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [txType, amountCny]
+              properties:
+                txType: { type: string, enum: [RECHARGE, GIFT, ADJUST] }
+                amountCny: { type: number, example: 200.0 }
+                remark: { type: string, example: "代理加盟首充 200 元算力包" }
+      responses:
+        '200':
+          description: 充值成功，返回最新余额与流水号
+
+  /admin/wallet/transactions:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 分页查询全平台钱包充值、消费与退款流水
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: userId
+          in: query
+          schema: { type: string }
+        - name: txType
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        '200':
+          description: 钱包流水列表
+
+  /admin/rbac/roles:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 查询 RBAC 角色列表及已分配权限点
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 角色与权限树
+    post:
+      tags: [AdminUsersAndFiles]
+      summary: 新增角色并绑定权限点
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 创建成功
+
+  /admin/rbac/permissions:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 查询全部系统权限点树
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 权限点列表
+
+  /admin/captcha/config:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 获取阿里云验证码 2.0 后台配置（含 appId、prefix、sceneId、脱敏 SK 及控制台申请直达链接）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 阿里云验证码 2.0 配置视图
+    put:
+      tags: [AdminUsersAndFiles]
+      summary: 更新阿里云验证码 2.0 配置（支持热更新 appId/prefix/sceneId 与 AES 加密存储 SK，记录 sys_audit_log）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 保存成功
+
+  /admin/sms/config:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 获取阿里云短信配置（AccessKeySecret 脱敏）与通知场景开关
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 阿里云短信签名、模板编码与事件通知开关
+    put:
+      tags: [AdminUsersAndFiles]
+      summary: 更新阿里云短信凭证（AES 加密）、模板码及通知开关（记录 sys_audit_log）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 保存成功
+
+  /admin/sms/test:
+    post:
+      tags: [AdminUsersAndFiles]
+      summary: 向管理员指定手机号发送一条测试短信验证阿里云通道连通性
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string }
+      responses:
+        '200':
+          description: 返回阿里云 RequestId/BizId 或报错原因
+
+  /admin/sms/logs:
+    get:
+      tags: [AdminAudit]
+      summary: 分页查询阿里云短信发送日志与成本统计（sys_sms_log）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 短信日志分页结果
+
+  /admin/audit-logs:
+    get:
+      tags: [AdminAudit]
+      summary: 分页查询管理员敏感操作审计日志（sys_audit_log）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: module
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        '200':
+          description: 脱敏审计日志分页结果
+
+  /admin/files/storage-stats:
+    get:
+      tags: [AdminUsersAndFiles]
+      summary: 查看服务端临时成片磁盘占用、保留时长设置与待清理文件列表
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 存储统计与可手动触发清理接口
+
+  /admin/files/cleanup-expired:
+    post:
+      tags: [AdminUsersAndFiles]
+      summary: 手动触发一次过期临时成片清理
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 返回已清理文件数与释放空间(MB)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    LoginResult:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresInSec: { type: integer }
+        user:
+          type: object
+          properties:
+            id: { type: string, description: "雪花ID（全局 Long 转 String 防 JS 精度丢失）" }
+            username: { type: string }
+            displayName: { type: string }
+            roles:
+              type: array
+              items: { type: string, example: "ADMIN" }
+            permissions:
+              type: array
+              items: { type: string, example: "provider:write" }
+            balanceCny: { type: number, example: 198.52 }
+            frozenCny: { type: number, example: 0.36 }
+            dailyQuota: { type: integer }
+            todayUsed: { type: integer }
+
+    ProviderUpsertRequest:
+      type: object
+      required: [displayName, protocol, baseUrl, applyKeyUrl]
+      properties:
+        providerCode: { type: string }
+        displayName: { type: string }
+        category: { type: string, enum: [DOMESTIC, OVERSEAS, AGGREGATOR, CUSTOM] }
+        protocol: { type: string, enum: [OPENAI_COMPAT, ANTHROPIC, GEMINI, VOLC_SEEDANCE, ALI_WANX] }
+        baseUrl: { type: string }
+        apiKey: { type: string, description: "明文提交后后端立即 AES-256-GCM 加密；编辑时为空表示保持原密钥" }
+        applyKeyUrl: { type: string }
+        enabled: { type: boolean }
+        models:
+          type: array
+          items:
+            type: object
+            required: [modelCode, displayName, capability, billingUnit]
+            properties:
+              modelCode: { type: string }
+              displayName: { type: string }
+              capability: { type: string, enum: [TEXT_LLM, VIDEO_GEN, TTS_VOICE] }
+              billingUnit: { type: string, enum: [PER_1M_TOKENS, PER_VIDEO, PER_SECOND, PER_10K_CHARS] }
+              inputPriceCny: { type: number }
+              outputPriceCny: { type: number }
+              unitPriceCny: { type: number }
+              displayMultiplier: { type: number, default: 1.0 }
+              enabled: { type: boolean, default: true }
+
+    PromptTemplateRequest:
+      type: object
+      required: [name, description, engineType, llmModelId, systemPrompt]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        engineType: { type: string, enum: [FFMPEG_MASHUP, AI_VIDEO_API] }
+        llmModelId: { type: integer, format: int64 }
+        videoModelId: { type: integer, format: int64, nullable: true }
+        ttsVoiceCode: { type: string, nullable: true }
+        systemPrompt: { type: string }
+        variablesSchema:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              label: { type: string }
+              placeholder: { type: string }
+              defaultValue: { type: string }
+              required: { type: boolean }
+        renderConfig:
+          type: object
+        estimatedCostCny: { type: number }
+        status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
