@@ -6,7 +6,6 @@ import {
   HardDrive,
   MessageSquare,
   Send,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -19,21 +18,18 @@ import { Card, Input } from "@/components/ui/card";
 export default function AdminFilesSmsAuditPage() {
   const [tab, setTab] = useState<"SMS_CAPTCHA" | "STORAGE" | "AUDIT">("SMS_CAPTCHA");
   const [storage, setStorage] = useState<Awaited<ReturnType<typeof api.getStorageStats>> | null>(null);
-  const [captchaCfg, setCaptchaCfg] = useState<Record<string, unknown>>({});
   const [smsCfg, setSmsCfg] = useState<Record<string, unknown>>({});
   const [testPhone, setTestPhone] = useState("13800136210");
   const [audits, setAudits] = useState<Array<Record<string, unknown>>>([]);
   const [toast, setToast] = useState("");
 
   async function loadAll() {
-    const [st, cap, sms, aud] = await Promise.all([
+    const [st, sms, aud] = await Promise.all([
       api.getStorageStats(),
-      api.getCaptchaAdminConfig(),
       api.getSmsConfig(),
       api.listAuditLogs(1, 25),
     ]);
     setStorage(st);
-    setCaptchaCfg(cap);
     setSmsCfg(sms);
     setAudits(aud.records || []);
   }
@@ -53,13 +49,6 @@ export default function AdminFilesSmsAuditPage() {
     loadAll();
   }
 
-  async function handleSaveCaptcha(e: React.FormEvent) {
-    e.preventDefault();
-    await api.saveCaptchaAdminConfig(captchaCfg);
-    showToast("阿里云验证码 2.0 配置（含 AppId）已加密保存并即时生效");
-    loadAll();
-  }
-
   async function handleSaveSms(e: React.FormEvent) {
     e.preventDefault();
     await api.saveSmsConfig(smsCfg);
@@ -72,18 +61,13 @@ export default function AdminFilesSmsAuditPage() {
     showToast(res.success ? `测试短信发送成功 (${res.bizId})` : `发送失败：${res.error}`);
   }
 
-  const captchaApplyUrl = String(
-    captchaCfg.applyConsoleUrl || "https://yundun.console.aliyun.com/?p=captcha2"
-  );
-  const ramAkUrl = String(captchaCfg.applyRamAkUrl || "https://ram.console.aliyun.com/manage/ak");
-
   return (
     <AdminShell>
       <div className="space-y-5">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">临时文件存储 / 阿里云短信与验证码 2.0 / 审计日志</h1>
+          <h1 className="text-2xl font-bold text-slate-900">临时文件存储 / 短信服务 / 审计日志</h1>
           <p className="mt-1 text-xs text-slate-500">
-            后台热配置阿里云验证码 2.0（AppId / Prefix / SceneId）与阿里云短信凭证，监管临时文件清理及操作审计日志
+            登录防刷已内置开源图形验证码（免配置）；此处管理阿里云短信凭证、临时文件清理及管理员操作审计日志
           </p>
         </div>
 
@@ -95,7 +79,7 @@ export default function AdminFilesSmsAuditPage() {
 
         <div className="flex flex-wrap gap-2">
           {[
-            ["SMS_CAPTCHA", "阿里云验证码 2.0 与短信", MessageSquare],
+            ["SMS_CAPTCHA", "阿里云短信配置", MessageSquare],
             ["STORAGE", "服务端临时存储", HardDrive],
             ["AUDIT", "管理员操作审计日志", ShieldCheck],
           ].map(([k, lbl, Icon]) => {
@@ -118,143 +102,7 @@ export default function AdminFilesSmsAuditPage() {
         </div>
 
         {tab === "SMS_CAPTCHA" && (
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            {/* 阿里云验证码 2.0 后台配置卡片（含 AppId + 快捷申请链接） */}
-            <Card className="p-6">
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4F46E5]">
-                    <ShieldAlert className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">阿里云验证码 2.0（滑块防刷）</h2>
-                    <p className="text-[11px] text-slate-500">
-                      保存后动态下发给登录页与未来原生 App，无需重新打包
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <a
-                    href={captchaApplyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md bg-[#EEF2FF] px-2.5 py-1.5 text-xs font-medium text-[#4F46E5] hover:bg-indigo-100"
-                  >
-                    申请验证码 2.0 / AppId
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                  <a
-                    href={ramAkUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    申请 AccessKey
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              </div>
-
-              <form onSubmit={handleSaveCaptcha} className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-600">验证码运行模式</label>
-                    <select
-                      value={String(captchaCfg.provider || "mock")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, provider: e.target.value })}
-                      className="h-10 w-full rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800"
-                    >
-                      <option value="mock">MOCK（本地开发模拟滑块）</option>
-                      <option value="aliyun">ALIYUN（阿里云验证码 2.0 生产防刷）</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-slate-700">应用 AppId</label>
-                      <a
-                        href={captchaApplyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#4F46E5] hover:underline"
-                      >
-                        快速申请 API
-                        <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
-                    </div>
-                    <Input
-                      value={String(captchaCfg.appId || "")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, appId: e.target.value })}
-                      placeholder="粘贴阿里云验证码 2.0 AppId"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-600">身份标 (Prefix)</label>
-                    <Input
-                      value={String(captchaCfg.prefix || "")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, prefix: e.target.value })}
-                      placeholder="如：1a2b3c"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-600">登录滑块场景 ID (SceneId)</label>
-                    <Input
-                      value={String(captchaCfg.sceneId || "")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, sceneId: e.target.value })}
-                      placeholder="如：c9h3****"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600">服务端校验接入点 (Endpoint)</label>
-                  <Input
-                    value={String(captchaCfg.endpoint || "captcha.cn-shanghai.aliyuncs.com")}
-                    onChange={(e) => setCaptchaCfg({ ...captchaCfg, endpoint: e.target.value })}
-                    className="font-mono text-xs"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-600">
-                      AccessKeyId（留空自动复用短信 AK）
-                    </label>
-                    <Input
-                      value={String(captchaCfg.accessKeyId || "")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, accessKeyId: e.target.value })}
-                      placeholder="可选，不填则复用右侧短信 AK"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-600">
-                      AccessKeySecret（AES-256-GCM 加密）
-                    </label>
-                    <Input
-                      type="password"
-                      placeholder={String(captchaCfg.accessKeySecretMasked || "留空保持原密文或复用短信 SK")}
-                      onChange={(e) => setCaptchaCfg({ ...captchaCfg, accessKeySecret: e.target.value })}
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-slate-100 pt-4">
-                  <span className="text-[11px] text-slate-400">
-                    修改将自动记录至 sys_audit_log（密钥脱敏）
-                  </span>
-                  <Button type="submit">保存验证码 2.0 配置</Button>
-                </div>
-              </form>
-            </Card>
-
+          <div className="max-w-2xl">
             {/* 阿里云短信后台配置卡片 */}
             <Card className="p-6">
               <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-4">

@@ -7,6 +7,7 @@ import com.villaai.billing.BillingService;
 import com.villaai.common.ApiResponse;
 import com.villaai.common.BusinessException;
 import com.villaai.prompt.PromptTemplateService;
+import com.villaai.provider.ProviderService;
 import com.villaai.storage.LocalFileStorageService;
 import com.villaai.video.mapper.VideoTaskMapper;
 import com.villaai.wallet.WalletService;
@@ -31,6 +32,7 @@ import java.util.zip.ZipOutputStream;
 public class StudioController {
     private final AssetService assetService;
     private final PromptTemplateService promptService;
+    private final ProviderService providerService;
     private final VideoTaskOrchestrator orchestrator;
     private final VideoTaskMapper taskMapper;
     private final LocalFileStorageService storageService;
@@ -63,6 +65,12 @@ public class StudioController {
     @PreAuthorize("hasAuthority('studio:use')")
     public ApiResponse<List<Map<String, Object>>> listPublishedTemplates() {
         return ApiResponse.ok(promptService.listPublishedForUser());
+    }
+
+    @GetMapping("/models")
+    @PreAuthorize("hasAuthority('studio:use')")
+    public ApiResponse<List<Map<String, Object>>> listAvailableModels() {
+        return ApiResponse.ok(providerService.listAvailableModelsForStudio());
     }
 
     @PostMapping("/tasks")

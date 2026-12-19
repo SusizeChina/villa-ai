@@ -27,24 +27,22 @@ public class AuthController {
                 req.getUsername().trim(), req.getPassword(), req.getExpectedRole(), req.isRememberMe(), resolveIp(httpReq)));
     }
 
-    @GetMapping("/captcha/config")
-    public ApiResponse<Map<String, Object>> captchaConfig() {
-        return ApiResponse.ok(captchaService.getPublicConfig());
+    @GetMapping("/captcha/image")
+    public ApiResponse<Map<String, Object>> captchaImage() {
+        return ApiResponse.ok(captchaService.generateImageCaptcha());
     }
 
     /**
-     * 严格对齐阿里云验证码 2.0 回调契约：
-     * 滑块未过返回 { captchaResult: false, bizResult: false }；
-     * 滑块通过且发码成功返回 { captchaResult: true, bizResult: true, cooldownSec: 60 }。
+     * 校验开源图形验证码通过后发送登录短信验证码（一次性防重放）。
      */
     @PostMapping("/sms/send")
     public ApiResponse<Map<String, Object>> sendSms(@Valid @RequestBody SendSmsReq req, HttpServletRequest httpReq) {
         Map<String, Object> result = new LinkedHashMap<>();
-        boolean captchaOk = captchaService.verify(req.getCaptchaVerifyParam());
+        boolean captchaOk = captchaService.verifyImageCaptcha(req.getCaptchaId(), req.getCaptchaCode());
         if (!captchaOk) {
             result.put("captchaResult", false);
             result.put("bizResult", false);
-            result.put("message", "人机滑块验证未通过，请重试");
+            result.put("message", "图形验证码错误或已过期，请点击图片刷新后重试");
             return ApiResponse.ok(result);
         }
 
@@ -101,8 +99,10 @@ public class AuthController {
     public static class SendSmsReq {
         @NotBlank(message = "请输入手机号")
         private String phone;
-        @NotBlank(message = "缺少滑块验证参数")
-        private String captchaVerifyParam;
+        @NotBlank(message = "请先获取图形验证码")
+        private String captchaId;
+        @NotBlank(message = "请输入图形验证码")
+        private String captchaCode;
     }
 
     @Data

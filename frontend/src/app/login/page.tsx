@@ -1,17 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Shield, Smartphone, User, Video, Lock } from "lucide-react";
+import { Check, RefreshCw, Shield, Smartphone, User, Video, Lock } from "lucide-react";
 import { api, saveAuthSession } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/card";
-
-declare global {
-  interface Window {
-    initAliyunCaptcha?: (opts: Record<string, unknown>) => void;
-  }
-}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -26,27 +20,26 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [infoTip, setInfoTip] = useState("");
-  const [captchaCfg, setCaptchaCfg] = useState<{ provider: string; appId: string; prefix: string; sceneId: string }>({
-    provider: "mock",
-    appId: "",
-    prefix: "",
-    sceneId: "",
-  });
+  const [captchaId, setCaptchaId] = useState("");
+  const [captchaImg, setCaptchaImg] = useState("");
+  const [captchaCode, setCaptchaCode] = useState("");
 
-  // Mock slider modal when CAPTCHA_PROVIDER=mock (local dev)
-  const [mockSliderOpen, setMockSliderOpen] = useState(false);
-  const [mockSliderVal, setMockSliderVal] = useState(0);
-  const phoneRef = useRef(phone);
-  phoneRef.current = phone;
+  async function refreshCaptcha() {
+    try {
+      const res = await api.getCaptchaImage();
+      setCaptchaId(res.captchaId);
+      setCaptchaImg(res.imageBase64);
+      setCaptchaCode("");
+    } catch {
+      // ignore initial load error
+    }
+  }
 
   useEffect(() => {
-    api.getCaptchaConfig().then((cfg) => {
-      setCaptchaCfg(cfg);
-      if (cfg.provider === "aliyun" && cfg.prefix && cfg.sceneId) {
-        loadAliyunCaptchaScript(cfg.prefix, cfg.sceneId);
-      }
-    }).catch(() => {});
-  }, []);
+    if (authMode === "SMS") {
+      refreshCaptcha();
+    }
+  }, [authMode]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -67,74 +60,38 @@ export default function LoginPage() {
     }
   }
 
-  function loadAliyunCaptchaScript(prefix: string, sceneId: string) {
-    if (document.getElementById("aliyun-captcha-script")) return;
-    const script = document.createElement("script");
-    script.id = "aliyun-captcha-script";
-    script.src = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js";
-    script.async = true;
-    script.onload = () => {
-      window.initAliyunCaptcha?.({
-        SceneId: sceneId,
-        prefix,
-        mode: "popup",
-        element: "#aliyun-captcha-element",
-        button: "#aliyun-captcha-trigger",
-        language: "cn",
-        captchaVerifyCallback: async (captchaVerifyParam: string) => {
-          try {
-            const res = await api.sendSmsCode({ phone: phoneRef.current, captchaVerifyParam });
-            if (res.captchaResult && res.bizResult) {
-              setCooldown(res.cooldownSec || 60);
-              setInfoTip(res.debugCode ? `调试验证码：${res.debugCode}` : "短信验证码已发送，5分钟内有效");
-            } else {
-              setError(res.message || "验证未通过");
-            }
-            return { captchaResult: res.captchaResult, bizResult: res.bizResult };
-          } catch (e: unknown) {
-            setError(e instanceof Error ? e.message : "发送失败");
-            return { captchaResult: true, bizResult: false };
-          }
-        },
-        onBizResultCallback: () => {},
-      });
-    };
-    document.body.appendChild(script);
-  }
-
-  function handleSendSmsClick() {
+  async function handleSendSmsClick() {
     setError("");
     setInfoTip("");
     if (!/^1\d{10}$/.test(phone.trim())) {
       setError("请输入正确的 11 位中国大陆手机号");
       return;
     }
-    if (captchaCfg.provider === "aliyun" && captchaCfg.sceneId) {
-      document.getElementById("aliyun-captcha-trigger")?.click();
-    } else {
-      setMockSliderVal(0);
-      setMockSliderOpen(true);
+    if (!captchaId || !captchaCode.trim()) {
+      setError("请先输入 4 位图形验证码");
+      return;
     }
-  }
-
-  async function handleMockSliderComplete(val: number) {
-    setMockSliderVal(val);
-    if (val < 95) return;
-    setMockSliderOpen(false);
     try {
       const res = await api.sendSmsCode({
         phone: phone.trim(),
-        captchaVerifyParam: `MOCK_SLIDER_OK_${Date.now()}`,
+        captchaId,
+        captchaCode: captchaCode.trim(),
       });
-      setCooldown(res.cooldownSec || 60);
-      if (res.debugCode) {
-        setSmsCode(res.debugCode);
-        setInfoTip(`本地 Mock 短信模式，已自动填充调试验证码：${res.debugCode}`);
+      if (res.captchaResult && res.bizResult) {
+        setCooldown(res.cooldownSec || 60);
+        if (res.debugCode) {
+          setSmsCode(res.debugCode);
+          setInfoTip(`本地 Mock 短信模式，已自动填充调试验证码：${res.debugCode}`);
+        } else {
+          setInfoTip("验证码已发送至您的手机，5 分钟内有效");
+        }
       } else {
-        setInfoTip("验证码已发送至您的手机，5 分钟内有效");
+        setError(res.message || "图形验证码错误，请重试");
       }
+      refreshCaptcha();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "发送短信失败");
+      refreshCaptcha();
     }
   }
 
@@ -317,7 +274,32 @@ export default function LoginPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-700">阿里云短信验证码</label>
+                  <label className="text-xs font-medium text-slate-700">图形验证码（防刷）</label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={captchaCode}
+                      onChange={(e) => setCaptchaCode(e.target.value)}
+                      placeholder="输入右侧 4 位字符"
+                      className="font-mono uppercase"
+                      maxLength={4}
+                    />
+                    <button
+                      type="button"
+                      onClick={refreshCaptcha}
+                      title="点击刷新图形验证码"
+                      className="flex h-10 w-[132px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-slate-200 bg-slate-50 hover:border-[#4F46E5]"
+                    >
+                      {captchaImg ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={captchaImg} alt="图形验证码" className="h-full w-full object-contain" />
+                      ) : (
+                        <RefreshCw className="h-4 w-4 text-slate-400" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-700">短信验证码</label>
                   <div className="flex gap-2">
                     <Input
                       value={smsCode}
@@ -338,9 +320,6 @@ export default function LoginPage() {
                     </Button>
                   </div>
                 </div>
-                {/* 阿里云验证码 2.0 隐藏触发锚点 */}
-                <div id="aliyun-captcha-element" />
-                <button id="aliyun-captcha-trigger" type="button" className="hidden" />
               </>
             )}
 
@@ -378,37 +357,6 @@ export default function LoginPage() {
           </form>
         </div>
       </div>
-
-      {/* Local Dev Mock Slider Modal (when CAPTCHA_PROVIDER=mock) */}
-      {mockSliderOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">安全滑块验证（开发联调模式）</h3>
-            <p className="mt-1 text-xs text-slate-500">
-              向右拖动滑块到底端完成人机校验（生产环境自动切换为阿里云验证码 2.0 弹出滑块）
-            </p>
-            <div className="mt-5 space-y-3">
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={mockSliderVal}
-                onChange={(e) => handleMockSliderComplete(Number(e.target.value))}
-                className="h-3 w-full cursor-pointer accent-[#4F46E5]"
-              />
-              <div className="flex justify-between text-xs text-slate-500">
-                <span>请向右滑动验证</span>
-                <span className="font-mono font-bold text-[#4F46E5]">{mockSliderVal}%</span>
-              </div>
-            </div>
-            <div className="mt-4 flex justify-end">
-              <Button variant="secondary" size="sm" onClick={() => setMockSliderOpen(false)}>
-                取消
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

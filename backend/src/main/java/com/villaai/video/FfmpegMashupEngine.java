@@ -62,8 +62,14 @@ public class FfmpegMashupEngine {
 
     public EngineOutput execute(VideoTask task, PromptTemplate tpl, List<MediaAsset> assets,
                                 Map<String, String> variables, BiConsumer<String, Integer> progressCallback) {
-        AiModel llmModel = modelMapper.selectById(tpl.getLlmModelId());
-        if (llmModel == null) throw new BusinessException("模板绑定的文案大模型不存在");
+        Long effectiveLlmModelId = tpl.getLlmModelId();
+        if (variables != null && variables.get("_llmModelId") != null && !variables.get("_llmModelId").isBlank()) {
+            try {
+                effectiveLlmModelId = Long.parseLong(variables.get("_llmModelId").trim());
+            } catch (NumberFormatException ignored) {}
+        }
+        AiModel llmModel = modelMapper.selectById(effectiveLlmModelId);
+        if (llmModel == null) throw new BusinessException("所选文案大模型不存在");
         AiProvider llmProvider = providerMapper.selectById(llmModel.getProviderId());
         if (llmProvider == null) throw new BusinessException("关联 AI 厂商不存在");
 

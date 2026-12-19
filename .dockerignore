@@ -1,7 +1,8 @@
 .git
 .env
 .idea
-data
+# Compose volumes: data/mysql, data/redis, data/storage
+/data/
 backend/target
 frontend/node_modules
 frontend/.next

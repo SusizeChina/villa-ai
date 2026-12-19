@@ -2,8 +2,9 @@
 .env
 *.local
 
-# Data & storage (leading slash ensures only repo-root runtime dirs are ignored, NOT Java packages like com/villaai/storage/)
+# Compose volumes under the repository root: data/mysql, data/redis, data/storage
 /data/
+# Keep this root-only so the Java storage package remains tracked.
 /storage/
 
 # Java / Maven

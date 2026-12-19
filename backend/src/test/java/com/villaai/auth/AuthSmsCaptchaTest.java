@@ -69,57 +69,29 @@ class AuthSmsCaptchaTest {
         crypto = new AesGcmCrypto(props);
         passwordEncoder = new BCryptPasswordEncoder();
         jwtTokenService = new JwtTokenService(props);
-        captchaService = new AliyunCaptchaService(props, settingService, crypto, redis);
+        captchaService = new AliyunCaptchaService(redis);
         smsService = new AliyunSmsService(props, settingService, crypto, redis, smsLogMapper, new ObjectMapper());
         authService = new AuthService(userMapper, roleMapper, userRoleMapper, rbacService,
                 jwtTokenService, passwordEncoder, redis, walletService, smsService, settingService, props);
     }
 
     @Test
-    void captchaVerify_rejectsBlankAndReplayedParams() {
-        assertFalse(captchaService.verify(""));
-        assertFalse(captchaService.verify(null));
-
+    void graphicCaptcha_generatesSvgAndVerifiesOnceIgnoringCase() {
         when(redis.opsForValue()).thenReturn(valueOps);
-        when(settingService.get(eq("captcha_provider"), anyString())).thenReturn("mock");
-        // 首次消费成功返回 true，第二次重放返回 false
-        when(valueOps.setIfAbsent(startsWith("villa:captcha:used:"), eq("1"), any(Duration.class)))
-                .thenReturn(true, false);
 
-        assertTrue(captchaService.verify("VALID_CAPTCHA_PARAM_123"));
-        assertFalse(captchaService.verify("VALID_CAPTCHA_PARAM_123"), "Replayed captcha param must be blocked");
-    }
+        Map<String, Object> img = captchaService.generateImageCaptcha();
+        assertNotNull(img.get("captchaId"));
+        assertTrue(String.valueOf(img.get("imageBase64")).startsWith("data:image/svg+xml;base64,"));
+        assertEquals(180, img.get("expiresInSec"));
 
-    @Test
-    void captchaAdminConfig_savesAppIdAndEncryptsSecretAndExposesQuickApplyUrl() {
-        captchaService.saveAdminConfig(Map.of(
-                "provider", "aliyun",
-                "appId", "app_villa_2026",
-                "prefix", "px99a1",
-                "sceneId", "scene_login_01",
-                "accessKeySecret", "aliyun-sk-topsecret-9988"
-        ), 10001L);
+        assertFalse(captchaService.verifyImageCaptcha("", "ABCD"));
+        assertFalse(captchaService.verifyImageCaptcha("id1", ""));
 
-        verify(settingService).set(eq("aliyun_captcha_app_id"), eq("app_villa_2026"), anyString(), eq(10001L));
-        verify(settingService).set(eq("aliyun_captcha_prefix"), eq("px99a1"), anyString(), eq(10001L));
-        verify(settingService).set(eq("aliyun_captcha_scene_id"), eq("scene_login_01"), anyString(), eq(10001L));
-        verify(settingService).set(eq("aliyun_captcha_access_key_secret_enc"),
-                argThat(enc -> enc != null && !enc.contains("topsecret") && "aliyun-sk-topsecret-9988".equals(crypto.decrypt(enc))),
-                anyString(), eq(10001L));
-
-        when(settingService.get(eq("captcha_provider"), anyString())).thenReturn("aliyun");
-        when(settingService.get(eq("aliyun_captcha_app_id"), anyString())).thenReturn("app_villa_2026");
-        when(settingService.get(eq("aliyun_captcha_prefix"), anyString())).thenReturn("px99a1");
-        when(settingService.get(eq("aliyun_captcha_scene_id"), anyString())).thenReturn("scene_login_01");
-        when(settingService.get(eq("aliyun_captcha_endpoint"), anyString())).thenReturn("captcha.cn-shanghai.aliyuncs.com");
-        when(settingService.get(eq("aliyun_captcha_access_key_id"), anyString())).thenReturn("LTAI5tTest");
-        when(settingService.get(eq("aliyun_captcha_access_key_secret_enc"), anyString())).thenReturn(crypto.encrypt("aliyun-sk-topsecret-9988"));
-        when(settingService.get(eq("aliyun_captcha_apply_url"), anyString())).thenReturn(AliyunCaptchaService.APPLY_CONSOLE_URL);
-
-        Map<String, Object> adminView = captchaService.getAdminConfigView();
-        assertEquals("app_villa_2026", adminView.get("appId"));
-        assertTrue(String.valueOf(adminView.get("applyConsoleUrl")).contains("captcha2"));
-        assertFalse(String.valueOf(adminView.get("accessKeySecretMasked")).contains("topsecret"));
+        // 首次校验忽略大小写通过，第二次同 captchaId 重放必须拦截
+        when(valueOps.get("villa:captcha:img:cid-1")).thenReturn("A7K9", (String) null);
+        assertTrue(captchaService.verifyImageCaptcha("cid-1", "a7k9"));
+        assertFalse(captchaService.verifyImageCaptcha("cid-1", "a7k9"), "Replayed graphic captcha must be blocked");
+        verify(redis, times(2)).delete("villa:captcha:img:cid-1");
     }
 
     @Test

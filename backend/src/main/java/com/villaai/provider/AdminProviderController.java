@@ -52,4 +52,10 @@ public class AdminProviderController {
     public ApiResponse<List<String>> remoteModels(@PathVariable Long providerId) {
         return ApiResponse.ok(providerService.listRemoteModels(providerId));
     }
+
+    @PostMapping("/remote-models")
+    @PreAuthorize("hasAuthority('provider:read')")
+    public ApiResponse<List<String>> probeRemoteModels(@RequestBody ProviderService.RemoteModelsReq req) {
+        return ApiResponse.ok(providerService.probeRemoteModels(req));
+    }
 }

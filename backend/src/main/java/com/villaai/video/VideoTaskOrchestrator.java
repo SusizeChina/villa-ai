@@ -102,7 +102,17 @@ public class VideoTaskOrchestrator {
                 task.setTemplateId(tpl.getId());
                 task.setEngineType(tpl.getEngineType());
                 task.setAssetIdsJson(objectMapper.writeValueAsString(req.getAssetIds()));
-                task.setVariablesJson(objectMapper.writeValueAsString(req.getVariables() != null ? req.getVariables() : Map.of()));
+                Map<String, String> varsToSave = new LinkedHashMap<>();
+                if (req.getVariables() != null) {
+                    varsToSave.putAll(req.getVariables());
+                }
+                if (req.getLlmModelId() != null) {
+                    varsToSave.put("_llmModelId", String.valueOf(req.getLlmModelId()));
+                }
+                if (req.getVideoModelId() != null) {
+                    varsToSave.put("_videoModelId", String.valueOf(req.getVideoModelId()));
+                }
+                task.setVariablesJson(objectMapper.writeValueAsString(varsToSave));
                 task.setDedupEnabled(Boolean.FALSE.equals(req.getDedupEnabled()) ? 0 : 1);
                 task.setStatus("PENDING");
                 task.setProgressPct(5);
@@ -404,6 +414,8 @@ public class VideoTaskOrchestrator {
     @Data
     public static class SubmitBatchReq {
         private Long templateId;
+        private Long llmModelId;
+        private Long videoModelId;
         private List<Long> assetIds;
         private Map<String, String> variables;
         private Integer count = 3;

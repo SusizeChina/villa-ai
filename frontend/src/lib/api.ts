@@ -97,6 +97,16 @@ export interface VideoTaskItem {
   createdAt: string;
 }
 
+export interface StudioModelItem {
+  id: string;
+  modelCode: string;
+  displayName: string;
+  capability: "TEXT_LLM" | "VIDEO_GEN" | "TTS_VOICE";
+  billingUnit: string;
+  providerName: string;
+  providerCode: string;
+}
+
 export interface AiModelItem {
   id?: string;
   providerId?: string;
@@ -220,12 +230,12 @@ async function request<T>(path: string, init: RequestInit = {}, retryAuth = true
 }
 
 export const api = {
-  // Auth + Aliyun Captcha 2.0 + SMS
+  // Auth + Graphic Captcha + SMS
   loginPassword: (payload: { username: string; password: string; expectedRole: string; rememberMe: boolean }) =>
     request<LoginResult>("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
-  getCaptchaConfig: () =>
-    request<{ provider: string; appId: string; prefix: string; sceneId: string }>("/auth/captcha/config"),
-  sendSmsCode: (payload: { phone: string; captchaVerifyParam: string }) =>
+  getCaptchaImage: () =>
+    request<{ captchaId: string; imageBase64: string; expiresInSec: number }>("/auth/captcha/image"),
+  sendSmsCode: (payload: { phone: string; captchaId: string; captchaCode: string }) =>
     request<{ captchaResult: boolean; bizResult: boolean; cooldownSec?: number; debugCode?: string; message?: string }>(
       "/auth/sms/send",
       { method: "POST", body: JSON.stringify(payload) }
@@ -246,8 +256,11 @@ export const api = {
   },
   deleteAsset: (id: string) => request<void>(`/studio/assets/${id}`, { method: "DELETE" }),
   listPublicTemplates: () => request<PublicTemplateItem[]>("/studio/templates"),
+  listStudioModels: () => request<StudioModelItem[]>("/studio/models"),
   submitTasks: (payload: {
     templateId: string;
+    llmModelId?: string;
+    videoModelId?: string;
     assetIds: string[];
     variables: Record<string, string>;
     count: number;
@@ -314,6 +327,16 @@ export const api = {
       body: JSON.stringify(payload || {}),
     }),
   fetchRemoteModels: (id: string) => request<string[]>(`/admin/providers/${id}/remote-models`),
+  probeRemoteModels: (payload: {
+    providerId?: string;
+    baseUrl: string;
+    protocol: string;
+    apiKey?: string;
+  }) =>
+    request<string[]>("/admin/providers/remote-models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   // Admin Prompts
   listAdminPrompts: () => request<AdminPromptItem[]>("/admin/prompts"),

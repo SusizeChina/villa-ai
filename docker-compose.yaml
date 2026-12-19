@@ -16,7 +16,7 @@ services:
     ports:
       - "${MYSQL_PORT:-3306}:3306"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - ./data/mysql:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 10s
@@ -33,7 +33,7 @@ services:
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - redis_data:/data
+      - ./data/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
@@ -114,6 +114,11 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_PROVIDER_MODE: ${NEXT_PUBLIC_PROVIDER_MODE:-local}
+        NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL: ${NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL:-https://ai.lihq.chat/v1}
+        NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL: ${NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL:-https://ai.lihq.chat}
+        NEXT_PUBLIC_LOCKED_PROVIDER_NAME: ${NEXT_PUBLIC_LOCKED_PROVIDER_NAME:-官方 AI 算力中转}
     image: ${WEB_IMAGE:-villa-ai-web:latest}
     container_name: villa-ai-nginx
     restart: unless-stopped
@@ -124,10 +129,6 @@ services:
       - "${WEB_PORT:-8088}:80"
     networks:
       - villa-net
-
-volumes:
-  mysql_data:
-  redis_data:
 
 networks:
   villa-net:

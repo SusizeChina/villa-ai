@@ -17,22 +17,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AdminSmsController {
     private final AliyunSmsService smsService;
-    private final AliyunCaptchaService captchaService;
     private final SysSmsLogMapper smsLogMapper;
-
-    @GetMapping("/captcha/config")
-    @PreAuthorize("hasAuthority('sms:manage')")
-    public ApiResponse<Map<String, Object>> getCaptchaConfig() {
-        return ApiResponse.ok(captchaService.getAdminConfigView());
-    }
-
-    @PutMapping("/captcha/config")
-    @PreAuthorize("hasAuthority('sms:manage')")
-    @AuditLog(module = "CAPTCHA", action = "UPDATE_CAPTCHA_CONFIG", targetType = "SYSTEM_SETTING")
-    public ApiResponse<Void> saveCaptchaConfig(@RequestBody Map<String, Object> body) {
-        captchaService.saveAdminConfig(body, AuthContext.current().getUserId());
-        return ApiResponse.ok();
-    }
 
     @GetMapping("/sms/config")
     @PreAuthorize("hasAuthority('sms:manage')")

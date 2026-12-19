@@ -11,8 +11,10 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | 多阶段构建：先编译 `frontend` (Next.js static export) 再拷贝至 `nginx:1.27-alpine` | `${WEB_PORT:-80}:80` | 依赖 `backend` healthy | 挂载 `deploy/nginx/default.conf` |
 | `backend` | `backend/Dockerfile`（Maven JDK 21 构建 + `eclipse-temurin:21-jre` 运行，内置 `ffmpeg` + `fonts-noto-cjk`） | 仅内网 `8080`（开发可选暴露 `${BACKEND_PORT:-8080}`） | 依赖 `mysql`、`redis` healthy；`/actuator/health` 探针 | `${STORAGE_HOST_DIR:-./data/storage}:/data/storage` |
-| `mysql` | `mysql:8.0` | 仅内网 `3306`（开发可选 `${MYSQL_PORT:-3306}`） | `mysqladmin ping` 健康检查 | `mysql_data:/var/lib/mysql` |
-| `redis` | `redis:7-alpine` | 仅内网 `6379` | `redis-cli ping` 健康检查 | `redis_data:/data` |
+| `mysql` | `mysql:8.0` | 仅内网 `3306`（开发可选 `${MYSQL_PORT:-3306}`） | `mysqladmin ping` 健康检查 | `./data/mysql:/var/lib/mysql` |
+| `redis` | `redis:7-alpine` | 仅内网 `6379` | `redis-cli ping` 健康检查 | `./data/redis:/data` |
+
+宿主机相对路径以 `docker-compose.yaml` 所在目录为基准。首次使用空目录重建 MySQL 和 Redis 时会初始化新数据，原命名卷不会自动导入。素材与成片继续使用 `./data/storage`。
 
 ### Nginx 网关路由规则 (`deploy/nginx/default.conf`)
 - `client_max_body_size 500M;`（支持代理一次上传多段高清工地实拍视频）

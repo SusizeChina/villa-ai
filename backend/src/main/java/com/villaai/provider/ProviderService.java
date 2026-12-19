@@ -54,6 +54,42 @@ public class ProviderService {
         }).toList();
     }
 
+    /**
+     * 供普通用户工作台选择的可用模型列表（仅返回已启用且所属厂商已启用并已配置 API Key 的模型，严禁暴露密钥）。
+     */
+    public List<Map<String, Object>> listAvailableModelsForStudio() {
+        List<AiProvider> providers = providerMapper.selectList(
+                new LambdaQueryWrapper<AiProvider>()
+                        .eq(AiProvider::getEnabled, 1)
+                        .orderByAsc(AiProvider::getSortOrder, AiProvider::getId));
+        Map<Long, AiProvider> readyProviderMap = new LinkedHashMap<>();
+        for (AiProvider p : providers) {
+            if (p.getApiKeyEncrypted() != null && !p.getApiKeyEncrypted().isBlank()) {
+                readyProviderMap.put(p.getId(), p);
+            }
+        }
+        if (readyProviderMap.isEmpty()) {
+            return List.of();
+        }
+        List<AiModel> models = modelMapper.selectList(
+                new LambdaQueryWrapper<AiModel>()
+                        .eq(AiModel::getEnabled, 1)
+                        .in(AiModel::getProviderId, readyProviderMap.keySet())
+                        .orderByAsc(AiModel::getProviderId, AiModel::getId));
+        return models.stream().map(mod -> {
+            AiProvider p = readyProviderMap.get(mod.getProviderId());
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", mod.getId());
+            item.put("modelCode", mod.getModelCode());
+            item.put("displayName", mod.getDisplayName());
+            item.put("capability", mod.getCapability());
+            item.put("billingUnit", mod.getBillingUnit());
+            item.put("providerName", p != null ? p.getDisplayName() : "");
+            item.put("providerCode", p != null ? p.getProviderCode() : "");
+            return item;
+        }).toList();
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public AiProvider createProvider(ProviderUpsertReq req) {
         AiProvider p = new AiProvider();
@@ -100,16 +136,32 @@ public class ProviderService {
 
     private void syncModels(Long providerId, List<ModelItemReq> models) {
         if (models == null) return;
+        List<AiModel> existingList = modelMapper.selectList(
+                new LambdaQueryWrapper<AiModel>().eq(AiModel::getProviderId, providerId));
+        java.util.Set<String> keepCodes = models.stream()
+                .map(m -> m.getModelCode() != null ? m.getModelCode().trim() : "")
+                .filter(s -> !s.isBlank())
+                .collect(java.util.stream.Collectors.toSet());
+
+        // 将前端已移除的模型设为停用（避免破坏已有模板的外键引用）
+        for (AiModel old : existingList) {
+            if (!keepCodes.contains(old.getModelCode()) && old.getEnabled() != null && old.getEnabled() == 1) {
+                old.setEnabled(0);
+                modelMapper.updateById(old);
+            }
+        }
+
         for (ModelItemReq item : models) {
+            if (item.getModelCode() == null || item.getModelCode().isBlank()) continue;
             AiModel existing = item.getId() != null ? modelMapper.selectById(item.getId()) :
                     modelMapper.selectOne(new LambdaQueryWrapper<AiModel>()
                             .eq(AiModel::getProviderId, providerId)
-                            .eq(AiModel::getModelCode, item.getModelCode()));
+                            .eq(AiModel::getModelCode, item.getModelCode().trim()));
             if (existing == null) {
                 AiModel m = new AiModel();
                 m.setProviderId(providerId);
                 m.setModelCode(item.getModelCode().trim());
-                m.setDisplayName(item.getDisplayName() != null ? item.getDisplayName() : item.getModelCode());
+                m.setDisplayName(item.getDisplayName() != null ? item.getDisplayName() : item.getModelCode().trim());
                 m.setCapability(item.getCapability() != null ? item.getCapability() : "TEXT_LLM");
                 m.setBillingUnit(item.getBillingUnit() != null ? item.getBillingUnit() : "PER_1M_TOKENS");
                 m.setInputPriceCny(nvl(item.getInputPriceCny()));
@@ -259,6 +311,40 @@ public class ProviderService {
         return llmGateway.listRemoteModels(p, null);
     }
 
+    /**
+     * 支持新建或编辑未保存前，直接凭表单中的 baseUrl + protocol + apiKey（或已有 providerId 的加密 Key）
+     * 查询上游 /models 接口返回当前可用的全部模型 ID。
+     */
+    public List<String> probeRemoteModels(RemoteModelsReq req) {
+        AiProvider target = new AiProvider();
+        if (req.getProviderId() != null) {
+            AiProvider existing = providerMapper.selectById(req.getProviderId());
+            if (existing == null) throw BusinessException.notFound("API 厂商不存在");
+            target.setId(existing.getId());
+            target.setProviderCode(existing.getProviderCode());
+            target.setDisplayName(existing.getDisplayName());
+            target.setProtocol(existing.getProtocol());
+            target.setBaseUrl(existing.getBaseUrl());
+            target.setApiKeyEncrypted(existing.getApiKeyEncrypted());
+        } else {
+            target.setProviderCode("custom_probe");
+            target.setDisplayName("自定义接口");
+        }
+        if (req.getProtocol() != null && !req.getProtocol().isBlank()) {
+            target.setProtocol(req.getProtocol().trim());
+        }
+        if (req.getBaseUrl() != null && !req.getBaseUrl().isBlank()) {
+            target.setBaseUrl(req.getBaseUrl().trim());
+        }
+        if (target.getBaseUrl() == null || target.getBaseUrl().isBlank()) {
+            throw new BusinessException("请先填写接口 Base URL");
+        }
+        String rawKey = (req.getApiKey() != null && !req.getApiKey().isBlank()) ? req.getApiKey().trim() : null;
+        log.info("Probing remote models [provider={}, protocol={}, baseUrl={}]",
+                target.getProviderCode(), target.getProtocol(), target.getBaseUrl());
+        return llmGateway.listRemoteModels(target, rawKey);
+    }
+
     private BigDecimal nvl(BigDecimal v) {
         return v == null ? BigDecimal.ZERO : v;
     }
@@ -279,6 +365,14 @@ public class ProviderService {
     @Data
     public static class TestProviderReq {
         private String modelCode;
+        private String baseUrl;
+        private String protocol;
+        private String apiKey;
+    }
+
+    @Data
+    public static class RemoteModelsReq {
+        private Long providerId;
         private String baseUrl;
         private String protocol;
         private String apiKey;

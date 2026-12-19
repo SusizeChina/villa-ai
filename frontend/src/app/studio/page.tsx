@@ -26,6 +26,7 @@ import {
   getStoredUser,
   type MediaAssetItem,
   type PublicTemplateItem,
+  type StudioModelItem,
   type UserProfile,
   type VideoTaskItem,
 } from "@/lib/api";
@@ -41,6 +42,9 @@ export default function StudioPage() {
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [templates, setTemplates] = useState<PublicTemplateItem[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
+  const [studioModels, setStudioModels] = useState<StudioModelItem[]>([]);
+  const [selectedLlmModelId, setSelectedLlmModelId] = useState<string>("");
+  const [selectedVideoModelId, setSelectedVideoModelId] = useState<string>("");
   const [variables, setVariables] = useState<Record<string, string>>({});
   const [batchCount, setBatchCount] = useState<number>(3);
   const [dedupEnabled, setDedupEnabled] = useState<boolean>(true);
@@ -55,16 +59,26 @@ export default function StudioPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [me, assetList, tplList, taskPage] = await Promise.all([
+      const [me, assetList, tplList, modelList, taskPage] = await Promise.all([
         api.me(),
         api.listAssets("ALL"),
         api.listPublicTemplates(),
+        api.listStudioModels().catch(() => [] as StudioModelItem[]),
         api.listTasks(1, 15),
       ]);
       setUser(me);
       setAssets(assetList);
       setTemplates(tplList);
+      setStudioModels(modelList);
       setTasks(taskPage.records || []);
+      const textModels = modelList.filter((m) => m.capability === "TEXT_LLM");
+      if (textModels.length > 0 && (!selectedLlmModelId || !textModels.some((m) => m.id === selectedLlmModelId))) {
+        setSelectedLlmModelId(textModels[0].id);
+      }
+      const videoModels = modelList.filter((m) => m.capability === "VIDEO_GEN");
+      if (videoModels.length > 0 && (!selectedVideoModelId || !videoModels.some((m) => m.id === selectedVideoModelId))) {
+        setSelectedVideoModelId(videoModels[0].id);
+      }
       if (tplList.length > 0 && !selectedTemplateId) {
         selectTemplate(tplList[0]);
       }
@@ -74,7 +88,7 @@ export default function StudioPage() {
     } catch {
       // Handled by api 401 redirect
     }
-  }, [selectedTemplateId, selectedAssetIds.length]);
+  }, [selectedTemplateId, selectedAssetIds.length, selectedLlmModelId, selectedVideoModelId]);
 
   useEffect(() => {
     if (!getStoredUser()) {
@@ -156,6 +170,8 @@ export default function StudioPage() {
     try {
       const res = await api.submitTasks({
         templateId: selectedTemplate.id,
+        llmModelId: selectedLlmModelId || undefined,
+        videoModelId: selectedTemplate.engineType === "AI_VIDEO_API" && selectedVideoModelId ? selectedVideoModelId : undefined,
         assetIds: selectedAssetIds,
         variables,
         count: batchCount,
@@ -394,6 +410,47 @@ export default function StudioPage() {
                   />
                 </div>
               ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-slate-600">
+                  文案大模型（共 {studioModels.filter((m) => m.capability === "TEXT_LLM").length} 个可用）
+                </label>
+                <select
+                  value={selectedLlmModelId}
+                  onChange={(e) => setSelectedLlmModelId(e.target.value)}
+                  className="h-9 w-full rounded-[10px] border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                >
+                  <option value="">跟随模板默认（{selectedTemplate?.modelLabel || "默认"}）</option>
+                  {studioModels
+                    .filter((m) => m.capability === "TEXT_LLM")
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.providerName} · {m.modelCode}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              {selectedTemplate?.engineType === "AI_VIDEO_API" && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-slate-600">图生视频大模型</label>
+                  <select
+                    value={selectedVideoModelId}
+                    onChange={(e) => setSelectedVideoModelId(e.target.value)}
+                    className="h-9 w-full rounded-[10px] border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                  >
+                    <option value="">跟随模板默认视频模型</option>
+                    {studioModels
+                      .filter((m) => m.capability === "VIDEO_GEN")
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.providerName} · {m.modelCode}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-slate-50 px-3.5 py-2.5">

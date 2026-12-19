@@ -55,8 +55,18 @@ public class AiVideoApiEngine {
 
     public FfmpegMashupEngine.EngineOutput execute(VideoTask task, PromptTemplate tpl, List<MediaAsset> assets,
                                                    Map<String, String> variables, BiConsumer<String, Integer> progressCallback) {
-        AiModel llmModel = modelMapper.selectById(tpl.getLlmModelId());
-        AiModel videoModel = tpl.getVideoModelId() != null ? modelMapper.selectById(tpl.getVideoModelId()) : null;
+        Long effectiveLlmModelId = tpl.getLlmModelId();
+        Long effectiveVideoModelId = tpl.getVideoModelId();
+        if (variables != null) {
+            if (variables.get("_llmModelId") != null && !variables.get("_llmModelId").isBlank()) {
+                try { effectiveLlmModelId = Long.parseLong(variables.get("_llmModelId").trim()); } catch (NumberFormatException ignored) {}
+            }
+            if (variables.get("_videoModelId") != null && !variables.get("_videoModelId").isBlank()) {
+                try { effectiveVideoModelId = Long.parseLong(variables.get("_videoModelId").trim()); } catch (NumberFormatException ignored) {}
+            }
+        }
+        AiModel llmModel = effectiveLlmModelId != null ? modelMapper.selectById(effectiveLlmModelId) : null;
+        AiModel videoModel = effectiveVideoModelId != null ? modelMapper.selectById(effectiveVideoModelId) : null;
         if (videoModel == null) throw new BusinessException("该 AI 图生视频模板未绑定视频生成模型");
         AiProvider videoProvider = providerMapper.selectById(videoModel.getProviderId());
         if (videoProvider == null || videoProvider.getApiKeyEncrypted() == null || videoProvider.getApiKeyEncrypted().isBlank()) {

@@ -1,12 +1,19 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink, Plus, Zap, AlertCircle } from "lucide-react";
+import { Check, ExternalLink, Plus, RefreshCw, Search, Trash2, Zap, AlertCircle } from "lucide-react";
 import { AdminShell } from "@/components/admin-shell";
 import { api, type AiModelItem, type AiProviderItem } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, Input } from "@/components/ui/card";
+
+const PROVIDER_MODE = process.env.NEXT_PUBLIC_PROVIDER_MODE || "local";
+const IS_LOCKED_MODE = PROVIDER_MODE === "locked";
+const IS_LOCAL_MODE = PROVIDER_MODE === "local";
+const LOCKED_BASE_URL = process.env.NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL || "https://ai.lihq.chat/v1";
+const LOCKED_APPLY_URL = process.env.NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL || "https://ai.lihq.chat";
+const LOCKED_DISPLAY_NAME = process.env.NEXT_PUBLIC_LOCKED_PROVIDER_NAME || "Sub2API 通用聚合接口";
 
 const CATEGORY_TABS = [
   { key: "ALL", label: "全部厂商" },
@@ -43,9 +50,12 @@ export default function AdminProvidersPage() {
   const [newModelCode, setNewModelCode] = useState("");
 
   const [saving, setSaving] = useState(false);
+  const [modelsDirty, setModelsDirty] = useState(false);
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [modelSearch, setModelSearch] = useState("");
+  const [showManualAdd, setShowManualAdd] = useState(false);
   const [testModelCode, setTestModelCode] = useState("");
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -58,10 +68,15 @@ export default function AdminProvidersPage() {
   const [toast, setToast] = useState("");
 
   async function loadProviders(keepSelectedId?: string, preserveTestResult = false) {
-    const list = await api.listProviders();
+    const rawList = await api.listProviders();
+    const list = IS_LOCKED_MODE
+      ? rawList.filter((p) => p.providerCode === "sub2api").slice(0, 1)
+      : rawList;
     setProviders(list);
     const target =
       list.find((p) => p.id === (keepSelectedId || selected?.id)) ||
+      (IS_LOCAL_MODE && list.find((p) => p.providerCode === "sub2api" && p.enabled && p.hasApiKey)) ||
+      (IS_LOCAL_MODE && list.find((p) => p.enabled && p.hasApiKey)) ||
       list.find((p) => p.providerCode === "sub2api") ||
       list[0];
     if (target && !creatingNew) {
@@ -77,18 +92,21 @@ export default function AdminProvidersPage() {
   function pickProvider(p: AiProviderItem, preserveTestResult = false) {
     setCreatingNew(false);
     setSelected(p);
-    setDisplayName(p.displayName);
-    setProtocol(p.protocol);
-    setBaseUrl(p.baseUrl);
+    setDisplayName(IS_LOCKED_MODE ? LOCKED_DISPLAY_NAME : p.displayName);
+    setProtocol(IS_LOCKED_MODE ? "OPENAI_COMPAT" : p.protocol);
+    setBaseUrl(IS_LOCKED_MODE ? LOCKED_BASE_URL : p.baseUrl);
     setApiKey("");
-    setApplyKeyUrl(p.applyKeyUrl);
-    setEnabled(p.enabled);
-    const list = p.models || [];
+    setApplyKeyUrl(IS_LOCKED_MODE ? LOCKED_APPLY_URL : p.applyKeyUrl);
+    setEnabled(IS_LOCKED_MODE ? true : p.enabled);
+    const list = (p.models || []).filter((m) => Boolean(m.enabled));
     setModels(list);
-    const firstTextModel = list.find((m) => m.capability === "TEXT_LLM" && Boolean(m.enabled)) || list[0];
+    setModelsDirty(false);
+    const firstTextModel = list.find((m) => m.capability === "TEXT_LLM") || list[0];
     if (!preserveTestResult) {
       setTestModelCode(firstTextModel?.modelCode || "");
       setRemoteModels([]);
+      setModelSearch("");
+      setShowManualAdd(false);
       setTestResult(
         p.lastTestStatus
           ? {
@@ -113,19 +131,11 @@ export default function AdminProvidersPage() {
     setApiKey("");
     setApplyKeyUrl("https://sub2api.com");
     setEnabled(true);
-    setModels([
-      {
-        modelCode: "gpt-4o",
-        displayName: "GPT-4o",
-        capability: "TEXT_LLM",
-        billingUnit: "PER_1M_TOKENS",
-        inputPriceCny: 14,
-        outputPriceCny: 56,
-        unitPriceCny: 0,
-        displayMultiplier: 1.5,
-        enabled: 1,
-      },
-    ]);
+    setModels([]);
+    setRemoteModels([]);
+    setModelSearch("");
+    setTestModelCode("");
+    setShowManualAdd(false);
     setTestResult(null);
   }
 
@@ -147,6 +157,7 @@ export default function AdminProvidersPage() {
           enabled: 1,
         },
       ]);
+      setModelsDirty(true);
     }
     setTestModelCode(trimmed);
   }
@@ -157,16 +168,53 @@ export default function AdminProvidersPage() {
     setNewModelCode("");
   }
 
+  function removeModelCode(code: string) {
+    setModels((prev) => {
+      const next = prev.filter((m) => m.modelCode !== code);
+      if (testModelCode === code) {
+        setTestModelCode(next[0]?.modelCode || "");
+      }
+      return next;
+    });
+    setModelsDirty(true);
+  }
+
+  function clearAllModels() {
+    setModels([]);
+    setTestModelCode("");
+    setModelsDirty(true);
+  }
+
+  function toggleRemoteModel(code: string) {
+    if (models.some((m) => m.modelCode === code)) {
+      removeModelCode(code);
+    } else {
+      addModelCode(code);
+    }
+  }
+
   async function handleFetchRemoteModels() {
-    if (!selected) return;
+    if (!baseUrl.trim()) {
+      setToast("请先填写接口 Base URL");
+      setTimeout(() => setToast(""), 2600);
+      return;
+    }
     setFetchingModels(true);
     try {
-      const list = await api.fetchRemoteModels(selected.id);
+      const list = await api.probeRemoteModels({
+        providerId: !creatingNew && selected ? selected.id : undefined,
+        baseUrl: baseUrl.trim(),
+        protocol,
+        apiKey: apiKey.trim() || undefined,
+      });
       setRemoteModels(list);
-      setToast(list.length > 0 ? `已拉取到 ${list.length} 个可用模型，点击即可添加并测通` : "远程接口未返回可用模型列表");
+      if (list.length > 0 && !testModelCode) {
+        setTestModelCode(list[0]);
+      }
+      setToast(list.length > 0 ? `已从接口查询到 ${list.length} 个可用模型，勾选即可启用` : "远程接口未返回可用模型列表");
       setTimeout(() => setToast(""), 3200);
     } catch (e: unknown) {
-      setToast(e instanceof Error ? e.message : "拉取远程模型失败");
+      setToast(e instanceof Error ? e.message : "查询远程可用模型失败");
       setTimeout(() => setToast(""), 3600);
     } finally {
       setFetchingModels(false);
@@ -181,13 +229,13 @@ export default function AdminProvidersPage() {
     setSaving(true);
     try {
       const payload = {
-        displayName,
+        displayName: IS_LOCKED_MODE ? LOCKED_DISPLAY_NAME : displayName,
         category: creatingNew ? "CUSTOM" : selected?.category,
-        protocol,
-        baseUrl,
+        protocol: IS_LOCKED_MODE ? "OPENAI_COMPAT" : protocol,
+        baseUrl: IS_LOCKED_MODE ? LOCKED_BASE_URL : baseUrl,
         apiKey: apiKey.trim() || undefined,
-        applyKeyUrl,
-        enabled,
+        applyKeyUrl: IS_LOCKED_MODE ? LOCKED_APPLY_URL : applyKeyUrl,
+        enabled: IS_LOCKED_MODE ? true : enabled,
         models: models.map((m) => ({
           ...m,
           enabled: Boolean(m.enabled),
@@ -195,11 +243,13 @@ export default function AdminProvidersPage() {
       };
       if (creatingNew) {
         const created = await api.createProvider(payload);
-        setToast("已新增自定义 API 厂商");
+        setModelsDirty(false);
+        setToast(`已新增自定义 API 厂商（含 ${models.length} 个启用模型）`);
         await loadProviders(created.id);
       } else if (selected) {
         await api.updateProvider(selected.id, payload);
-        setToast("厂商密钥与模型单价配置已加密保存");
+        setModelsDirty(false);
+        setToast(`已保存厂商配置与 ${models.length} 个启用模型，工作台下拉框已同步`);
         await loadProviders(selected.id);
       }
       setTimeout(() => setToast(""), 2600);
@@ -242,13 +292,19 @@ export default function AdminProvidersPage() {
           <div>
             <h1 className="text-2xl font-bold text-slate-900">模型与 API 厂商配置</h1>
             <p className="mt-1 text-xs text-slate-500">
-              统一接入国内外大模型及 Sub2API 通用聚合接口，点击厂商即可快速跳转官方 API Key 申请页
+              {IS_LOCKED_MODE
+                ? `已绑定官方通用聚合算力通道（${LOCKED_APPLY_URL}），点击申请 API Key 后即可一键拉取全部可用模型`
+                : IS_LOCAL_MODE
+                  ? "本地模式优先选择已配置的 Sub2API。密钥由后端加密保存，留空即可沿用。"
+                  : "统一接入国内外大模型及 Sub2API 通用聚合接口，点击厂商即可快速跳转官方 API Key 申请页"}
             </p>
           </div>
-          <Button onClick={startNewCustom}>
-            <Plus className="h-4 w-4" />
-            新增自定义 / Sub2API 接口
-          </Button>
+          {!IS_LOCKED_MODE && (
+            <Button onClick={startNewCustom}>
+              <Plus className="h-4 w-4" />
+              新增自定义 / Sub2API 接口
+            </Button>
+          )}
         </div>
 
         {toast && (
@@ -258,21 +314,23 @@ export default function AdminProvidersPage() {
         )}
 
         {/* Category Filter Tabs */}
-        <div className="flex flex-wrap gap-2">
-          {CATEGORY_TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setCatFilter(t.key)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                catFilter === t.key
-                  ? "bg-[#0F172A] text-white"
-                  : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {!IS_LOCKED_MODE && (
+          <div className="flex flex-wrap gap-2">
+            {CATEGORY_TABS.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => setCatFilter(t.key)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  catFilter === t.key
+                    ? "bg-[#0F172A] text-white"
+                    : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Left 2-col Cards + Right Edit Drawer matching Figma Screen 03 */}
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
@@ -328,14 +386,16 @@ export default function AdminProvidersPage() {
               );
             })}
 
-            <button
-              type="button"
-              onClick={startNewCustom}
-              className="flex min-h-[156px] flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 text-center transition-colors hover:border-[#4F46E5]"
-            >
-              <span className="text-sm font-bold text-[#4F46E5]">+ 接入自定义 OpenAI 兼容 API</span>
-              <span className="text-xs text-slate-400">支持 Sub2API / OneAPI / NewAPI / 硅基流动 / 自建中转</span>
-            </button>
+            {!IS_LOCKED_MODE && (
+              <button
+                type="button"
+                onClick={startNewCustom}
+                className="flex min-h-[156px] flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 text-center transition-colors hover:border-[#4F46E5]"
+              >
+                <span className="text-sm font-bold text-[#4F46E5]">+ 接入自定义 OpenAI 兼容 API</span>
+                <span className="text-xs text-slate-400">支持 Sub2API / OneAPI / NewAPI / 硅基流动 / 自建中转</span>
+              </button>
+            )}
           </div>
 
           {/* Right Configuration Drawer */}
@@ -363,7 +423,11 @@ export default function AdminProvidersPage() {
             <div className="space-y-3">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">厂商展示名称</label>
-                <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                <Input
+                  value={displayName}
+                  disabled={IS_LOCKED_MODE}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -371,8 +435,9 @@ export default function AdminProvidersPage() {
                   <label className="text-xs font-medium text-slate-600">接口协议类型</label>
                   <select
                     value={protocol}
+                    disabled={IS_LOCKED_MODE}
                     onChange={(e) => setProtocol(e.target.value)}
-                    className="h-10 w-full rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800"
+                    className="h-10 w-full rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 disabled:opacity-60"
                   >
                     <option value="OPENAI_COMPAT">OPENAI_COMPAT (豆包/DeepSeek/千问/GPT/Sub2API)</option>
                     <option value="ANTHROPIC">ANTHROPIC (Claude 直连)</option>
@@ -386,6 +451,7 @@ export default function AdminProvidersPage() {
                     <input
                       type="checkbox"
                       checked={enabled}
+                      disabled={IS_LOCKED_MODE}
                       onChange={(e) => setEnabled(e.target.checked)}
                       className="h-4 w-4 accent-[#4F46E5]"
                     />
@@ -395,9 +461,12 @@ export default function AdminProvidersPage() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600">接口 Base URL</label>
+                <label className="text-xs font-medium text-slate-600">
+                  接口 Base URL{IS_LOCKED_MODE ? "（已锁定官方通道）" : ""}
+                </label>
                 <Input
                   value={baseUrl}
+                  disabled={IS_LOCKED_MODE}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   className="font-mono text-xs"
                   placeholder="https://api.sub2api.com/v1"
@@ -418,9 +487,12 @@ export default function AdminProvidersPage() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600">快捷申请 API Key 官方链接</label>
+                <label className="text-xs font-medium text-slate-600">
+                  快捷申请 API Key 官方链接{IS_LOCKED_MODE ? "（已锁定）" : ""}
+                </label>
                 <Input
                   value={applyKeyUrl}
+                  disabled={IS_LOCKED_MODE}
                   onChange={(e) => setApplyKeyUrl(e.target.value)}
                   className="font-mono text-xs"
                 />
@@ -429,43 +501,99 @@ export default function AdminProvidersPage() {
               {/* Models & Pricing Editor */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-800">旗下模型与费用单价（¥ / 百万 Token 或 ¥ / 条）</span>
-                  {!creatingNew && selected && (
+                  <span className="text-xs font-bold text-slate-800">
+                    已启用模型与计费单价（{models.length} 个）
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {models.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearAllModels}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                      >
+                        清空已选
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={fetchingModels}
                       onClick={handleFetchRemoteModels}
-                      className="rounded-md bg-white px-2 py-1 text-[11px] font-medium text-[#4F46E5] ring-1 ring-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-md bg-[#4F46E5] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                     >
-                      {fetchingModels ? "拉取中..." : "拉取可用模型"}
+                      <RefreshCw className={`h-3 w-3 ${fetchingModels ? "animate-spin" : ""}`} />
+                      {fetchingModels ? "查询中..." : "从接口获取可用模型"}
                     </button>
-                  )}
-                </div>
-                {remoteModels.length > 0 && (
-                  <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-2">
-                    <div className="mb-1 text-[11px] font-medium text-indigo-700">
-                      远程接口返回的可用模型（点击即可添加并设为测通模型）：
-                    </div>
-                    <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-                      {remoteModels.slice(0, 24).map((code) => (
-                        <button
-                          key={code}
-                          type="button"
-                          onClick={() => addModelCode(code)}
-                          className="rounded bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200 hover:bg-indigo-600 hover:text-white"
-                        >
-                          + {code}
-                        </button>
-                      ))}
-                    </div>
                   </div>
-                )}
+                </div>
+
+                {remoteModels.length > 0 && (() => {
+                  const filteredRemote = remoteModels.filter((c) =>
+                    !modelSearch.trim() || c.toLowerCase().includes(modelSearch.trim().toLowerCase())
+                  );
+                  return (
+                    <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="relative flex-1">
+                          <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-400" />
+                          <Input
+                            value={modelSearch}
+                            onChange={(e) => setModelSearch(e.target.value)}
+                            placeholder={`搜索 ${remoteModels.length} 个远程可用模型...`}
+                            className="h-7 bg-white pl-7 font-mono text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => filteredRemote.slice(0, 10).forEach((c) => addModelCode(c))}
+                          className="shrink-0 rounded bg-white px-2 py-1 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                        >
+                          一键勾选前 {Math.min(10, filteredRemote.length)} 个
+                        </button>
+                      </div>
+                      <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                        {filteredRemote.slice(0, 60).map((code) => {
+                          const picked = models.some((m) => m.modelCode === code);
+                          return (
+                            <button
+                              key={code}
+                              type="button"
+                              onClick={() => toggleRemoteModel(code)}
+                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                                picked
+                                  ? "bg-[#4F46E5] text-white"
+                                  : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-indigo-100"
+                              }`}
+                            >
+                              {picked ? <Check className="h-3 w-3" /> : "+"} {code}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                  {models.length === 0 && (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-white px-3 py-4 text-center text-[11px] text-slate-400">
+                      暂未勾选模型，请先点击上方「从接口获取可用模型」自动拉取当前 API Key 支持的模型
+                    </div>
+                  )}
                   {models.map((m, idx) => (
                     <div key={`${m.modelCode}-${idx}`} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-slate-800">{m.modelCode}</span>
-                        <Badge variant="info">{m.capability}</Badge>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-bold text-slate-800">{m.modelCode}</span>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="info">{m.capability}</Badge>
+                          <button
+                            type="button"
+                            title="移除该模型"
+                            onClick={() => removeModelCode(m.modelCode)}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <div className="mt-2 grid grid-cols-3 gap-2">
                         {m.billingUnit === "PER_1M_TOKENS" ? (
@@ -518,16 +646,28 @@ export default function AdminProvidersPage() {
                   ))}
                 </div>
 
-                <div className="flex gap-2 pt-1">
-                  <Input
-                    value={newModelCode}
-                    onChange={(e) => setNewModelCode(e.target.value)}
-                    placeholder="新增模型 ID，如 gpt-4.1 / gemini-2.5-flash"
-                    className="h-8 font-mono text-xs"
-                  />
-                  <Button type="button" size="sm" variant="secondary" onClick={addModelChip}>
-                    + 添加
-                  </Button>
+                <div className="pt-1">
+                  {!showManualAdd ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowManualAdd(true)}
+                      className="text-[11px] text-slate-400 underline-offset-2 hover:text-slate-600 hover:underline"
+                    >
+                      接口不支持 /models？手动补充模型 ID
+                    </button>
+                  ) : (
+                    <div className="flex gap-2">
+                      <Input
+                        value={newModelCode}
+                        onChange={(e) => setNewModelCode(e.target.value)}
+                        placeholder="手动输入模型 ID，如 gpt-4.1 / gemini-2.5-flash"
+                        className="h-8 font-mono text-xs"
+                      />
+                      <Button type="button" size="sm" variant="secondary" onClick={addModelChip}>
+                        + 添加
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -568,6 +708,12 @@ export default function AdminProvidersPage() {
                       {testResult.httpStatus ? ` · HTTP ${testResult.httpStatus}` : ""}
                     </div>
                   )}
+                </div>
+              )}
+
+              {modelsDirty && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                  模型列表有未保存的改动，请点击下方「保存厂商配置」后才会同步到工作台下拉框。
                 </div>
               )}
 

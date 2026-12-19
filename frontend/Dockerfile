@@ -5,6 +5,14 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY frontend/package.json frontend/package-lock.json* ./
 RUN npm install --registry=${NPM_REGISTRY} --no-audit --no-fund
 COPY frontend/ ./
+ARG NEXT_PUBLIC_PROVIDER_MODE=local
+ARG NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL=https://ai.lihq.chat/v1
+ARG NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL=https://ai.lihq.chat
+ARG NEXT_PUBLIC_LOCKED_PROVIDER_NAME=官方 AI 算力中转
+ENV NEXT_PUBLIC_PROVIDER_MODE=${NEXT_PUBLIC_PROVIDER_MODE}
+ENV NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL=${NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL}
+ENV NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL=${NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL}
+ENV NEXT_PUBLIC_LOCKED_PROVIDER_NAME=${NEXT_PUBLIC_LOCKED_PROVIDER_NAME}
 RUN npm run build
 
 # Stage 2: Lightweight Nginx unified gateway serving static web + reverse-proxying /api and /files

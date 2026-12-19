@@ -9,6 +9,15 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, Input } from "@/components/ui/card";
 
+const TX_TYPE_LABELS: Record<string, string> = {
+  RECHARGE: "充值入账",
+  GIFT: "系统赠送",
+  FREEZE: "任务预冻结",
+  CONSUME: "实耗扣费",
+  UNFREEZE_REFUND: "解冻退回",
+  ADJUST: "人工调账",
+};
+
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [txList, setTxList] = useState<Array<Record<string, unknown>>>([]);
@@ -172,8 +181,10 @@ export default function AdminUsersPage() {
                 {txList.map((tx) => (
                   <tr key={String(tx.id)}>
                     <td className="px-3 py-2.5 text-slate-600">{String(tx.txNo)}</td>
-                    <td className="px-3 py-2.5">
-                      <Badge variant={Number(tx.amountCny) >= 0 ? "success" : "warning"}>{String(tx.txType)}</Badge>
+                    <td className="px-3 py-2.5 font-sans">
+                      <Badge variant={Number(tx.amountCny) >= 0 ? "success" : "warning"}>
+                        {TX_TYPE_LABELS[String(tx.txType)] || String(tx.txType)}
+                      </Badge>
                     </td>
                     <td className="px-3 py-2.5 font-bold">{formatCny(String(tx.amountCny), 4)}</td>
                     <td className="px-3 py-2.5 text-slate-500">
