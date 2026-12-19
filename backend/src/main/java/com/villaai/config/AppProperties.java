@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 @Component
 @ConfigurationProperties(prefix = "app")
 public class AppProperties {
-    private String publicBaseUrl = "http://localhost:8088";
+    private String publicBaseUrl = "https://villa.lihq.chat";
     private Jwt jwt = new Jwt();
     private Crypto crypto = new Crypto();
     private Storage storage = new Storage();

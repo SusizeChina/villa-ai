@@ -7,6 +7,7 @@ import com.villaai.billing.UsageLedger;
 import com.villaai.common.BusinessException;
 import com.villaai.prompt.mapper.PromptTemplateMapper;
 import com.villaai.provider.AiModel;
+import com.villaai.provider.ProviderService;
 import com.villaai.provider.AiProvider;
 import com.villaai.provider.LlmGateway;
 import com.villaai.provider.LlmResponse;
@@ -32,9 +33,48 @@ public class PromptTemplateService {
     private final BillingService billingService;
     private final ObjectMapper objectMapper;
 
+    private final ProviderService providerService;
+
+    private record Choices(List<Map<String, Object>> models) {
+        Long resolve(String capability, Long saved, Long requested) {
+            Long first = null;
+            for (var option : models) {
+                if (!capability.equals(option.get("capability"))) continue;
+                Long id = (Long) option.get("id");
+                if (id.equals(requested != null ? requested : saved)) return id;
+                if (first == null) first = id;
+            }
+            if (requested != null) throw new BusinessException("所选模型不可用，请刷新模型列表");
+            return first;
+        }
+
+        void bind(PromptTemplate t, Long text, Long video, boolean required) {
+            t.setLlmModelId(resolve("TEXT_LLM", t.getLlmModelId(), text));
+            boolean needsVideo = "AI_VIDEO_API".equals(t.getEngineType());
+            t.setVideoModelId(needsVideo ? resolve("VIDEO_GEN", t.getVideoModelId(), video) : null);
+            if (required && t.getLlmModelId() == null) throw new BusinessException("暂无可用文案模型");
+            if (required && needsVideo && t.getVideoModelId() == null) throw new BusinessException("暂无可用图生视频模型");
+        }
+
+        String label(Long id) {
+            return models.stream().filter(m -> m.get("id").equals(id))
+                    .map(m -> java.util.Objects.toString(m.get("displayName"), ""))
+                    .findFirst().orElse("暂无可用模型");
+        }
+    }
+
+    private Choices choices() { return new Choices(providerService.listAvailableModelsForStudio()); }
+
+    public void bindForTask(PromptTemplate t, Long text, Long video) {
+        choices().bind(t, text, video, true);
+    }
+
     public List<PromptTemplate> listAllForAdmin() {
-        return templateMapper.selectList(new LambdaQueryWrapper<PromptTemplate>()
-                .orderByDesc(PromptTemplate::getUsageCount, PromptTemplate::getUpdatedAt));
+        var list = templateMapper.selectList(new LambdaQueryWrapper<PromptTemplate>()
+                .orderByDesc(PromptTemplate::getUsageCount, PromptTemplate::getUpdatedAt).orderByAsc(PromptTemplate::getId));
+        var available = choices();
+        list.forEach(t -> available.bind(t, null, null, false));
+        return list;
     }
 
     /**
@@ -43,11 +83,8 @@ public class PromptTemplateService {
     public List<Map<String, Object>> listPublishedForUser() {
         List<PromptTemplate> list = templateMapper.selectList(new LambdaQueryWrapper<PromptTemplate>()
                 .eq(PromptTemplate::getStatus, "PUBLISHED")
-                .orderByDesc(PromptTemplate::getUsageCount));
-        Map<Long, AiModel> modelMap = new HashMap<>();
-        for (AiModel m : modelMapper.selectList(null)) {
-            modelMap.put(m.getId(), m);
-        }
+                .orderByDesc(PromptTemplate::getUsageCount).orderByAsc(PromptTemplate::getId));
+        var available = choices();
         return list.stream().map(t -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", t.getId());
@@ -55,9 +92,10 @@ public class PromptTemplateService {
             m.put("name", t.getName());
             m.put("description", t.getDescription());
             m.put("engineType", t.getEngineType());
-            AiModel llm = modelMap.get(t.getLlmModelId());
-            AiModel vid = t.getVideoModelId() != null ? modelMap.get(t.getVideoModelId()) : null;
-            m.put("modelLabel", vid != null ? vid.getDisplayName() : (llm != null ? llm.getDisplayName() : "默认模型"));
+            available.bind(t, null, null, false);
+            m.put("llmModelId", t.getLlmModelId());
+            m.put("videoModelId", t.getVideoModelId());
+            m.put("modelLabel", available.label("AI_VIDEO_API".equals(t.getEngineType()) ? t.getVideoModelId() : t.getLlmModelId()));
             m.put("estimatedCostCny", t.getEstimatedCostCny());
             m.put("usageCount", t.getUsageCount());
             try {
@@ -95,8 +133,7 @@ public class PromptTemplateService {
         if (req.getName() != null) t.setName(req.getName().trim());
         if (req.getDescription() != null) t.setDescription(req.getDescription().trim());
         if (req.getEngineType() != null) t.setEngineType(req.getEngineType());
-        if (req.getLlmModelId() != null) t.setLlmModelId(req.getLlmModelId());
-        t.setVideoModelId(req.getVideoModelId());
+        bindForTask(t, req.getLlmModelId(), req.getVideoModelId());
         if (req.getTtsVoiceCode() != null) t.setTtsVoiceCode(req.getTtsVoiceCode());
         if (req.getSystemPrompt() != null) t.setSystemPrompt(req.getSystemPrompt());
         if (req.getEstimatedCostCny() != null) t.setEstimatedCostCny(req.getEstimatedCostCny());
@@ -131,10 +168,11 @@ public class PromptTemplateService {
         return sb.toString();
     }
 
-    public Map<String, Object> dryRun(Long templateId, Map<String, String> variables, Long operatorId) {
+    public Map<String, Object> dryRun(Long templateId, Map<String, String> variables, Long operatorId, Long llmModelId) {
         PromptTemplate tpl = templateMapper.selectById(templateId);
         if (tpl == null) throw BusinessException.notFound("提示词模板不存在");
-        AiModel model = modelMapper.selectById(tpl.getLlmModelId());
+        Long id = choices().resolve("TEXT_LLM", tpl.getLlmModelId(), llmModelId);
+        AiModel model = id == null ? null : modelMapper.selectById(id);
         if (model == null) throw new BusinessException("模板未绑定有效的文案大模型");
         AiProvider provider = providerMapper.selectById(model.getProviderId());
         if (provider == null) throw new BusinessException("关联 API 厂商不存在");

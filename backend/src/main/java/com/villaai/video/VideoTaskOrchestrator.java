@@ -13,6 +13,7 @@ import com.villaai.prompt.PromptTemplate;
 import com.villaai.prompt.mapper.PromptTemplateMapper;
 import com.villaai.sms.AliyunSmsService;
 import com.villaai.storage.LocalFileStorageService;
+import com.villaai.storage.VideoPreviewService;
 import com.villaai.system.SystemSettingService;
 import com.villaai.video.mapper.MediaAssetMapper;
 import com.villaai.video.mapper.VideoTaskMapper;
@@ -58,6 +59,7 @@ public class VideoTaskOrchestrator {
     private final StringRedisTemplate redis;
     private final AppProperties props;
     private final ObjectMapper objectMapper;
+    private final com.villaai.prompt.PromptTemplateService promptService;
 
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final Set<Long> activeTaskIds = ConcurrentHashMap.newKeySet();
@@ -79,6 +81,7 @@ public class VideoTaskOrchestrator {
         if (req.getAssetIds() == null || req.getAssetIds().isEmpty()) {
             throw new BusinessException("请至少选择或上传 1 个素材文件");
         }
+        promptService.bindForTask(tpl, req.getLlmModelId(), req.getVideoModelId());
         List<MediaAsset> assets = assetMapper.selectBatchIds(req.getAssetIds());
         if (assets.isEmpty()) {
             throw new BusinessException("所选素材无效");
@@ -106,12 +109,9 @@ public class VideoTaskOrchestrator {
                 if (req.getVariables() != null) {
                     varsToSave.putAll(req.getVariables());
                 }
-                if (req.getLlmModelId() != null) {
-                    varsToSave.put("_llmModelId", String.valueOf(req.getLlmModelId()));
-                }
-                if (req.getVideoModelId() != null) {
-                    varsToSave.put("_videoModelId", String.valueOf(req.getVideoModelId()));
-                }
+                varsToSave.put("_llmModelId", tpl.getLlmModelId().toString());
+                varsToSave.remove("_videoModelId");
+                if (tpl.getVideoModelId() != null) varsToSave.put("_videoModelId", tpl.getVideoModelId().toString());
                 task.setVariablesJson(objectMapper.writeValueAsString(varsToSave));
                 task.setDedupEnabled(Boolean.FALSE.equals(req.getDedupEnabled()) ? 0 : 1);
                 task.setStatus("PENDING");
@@ -349,6 +349,8 @@ public class VideoTaskOrchestrator {
         for (VideoTask t : expired) {
             if (t.getOutputStoragePath() != null) {
                 storageService.delete(t.getOutputStoragePath());
+                storageService.delete(t.getOutputStoragePath() + VideoPreviewService.COVER);
+                storageService.delete(t.getOutputStoragePath() + VideoPreviewService.PREVIEW);
             }
             if (t.getOutputFileSize() != null) freedBytes += t.getOutputFileSize();
             t.setFileStatus("EXPIRED");
@@ -405,7 +407,10 @@ public class VideoTaskOrchestrator {
 
         if ("AVAILABLE".equals(t.getFileStatus()) && t.getExpiresAt() != null && t.getExpiresAt().isAfter(LocalDateTime.now())) {
             long expEpoch = t.getExpiresAt().toEpochSecond(ZoneOffset.ofHours(8));
-            m.put("downloadUrl", storageService.createSignedTempDownloadPath(t.getId(), expEpoch));
+            String original = storageService.createSignedTempDownloadPath(t.getId(), expEpoch);
+            m.put("downloadUrl", original);
+            m.put("coverUrl", original + "&variant=cover");
+            m.put("previewUrl", original + "&variant=preview");
             m.put("mobileQrUrl", storageService.createSignedMobileLandingUrl(t.getId(), expEpoch));
         }
         return m;

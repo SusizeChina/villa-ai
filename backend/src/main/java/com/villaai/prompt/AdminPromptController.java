@@ -49,6 +49,7 @@ public class AdminPromptController {
     public ApiResponse<Map<String, Object>> dryRun(@PathVariable Long templateId, @RequestBody Map<String, Object> body) {
         @SuppressWarnings("unchecked")
         Map<String, String> vars = (Map<String, String>) body.getOrDefault("variables", Map.of());
-        return ApiResponse.ok(promptService.dryRun(templateId, vars, AuthContext.current().getUserId()));
+        return ApiResponse.ok(promptService.dryRun(templateId, vars, AuthContext.current().getUserId(),
+                body.get("llmModelId") == null ? null : Long.valueOf(body.get("llmModelId").toString())));
     }
 }

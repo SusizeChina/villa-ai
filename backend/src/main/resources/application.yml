@@ -54,7 +54,7 @@ management:
       show-details: when_authorized
 
 app:
-  public-base-url: ${APP_PUBLIC_BASE_URL:${PUBLIC_BASE_URL:http://localhost:8088}}
+  public-base-url: ${APP_PUBLIC_BASE_URL:${PUBLIC_BASE_URL:https://villa.lihq.chat}}
   jwt:
     secret: ${APP_JWT_SECRET:${JWT_SECRET:VmlsbGFBaVZlcnlTdHJvbmdKd3RTZWNyZXRLZXkyMDI2MTIxN0ZvclByb2Qh}}
     access-ttl-seconds: ${APP_JWT_ACCESS_TTL_SECONDS:${JWT_ACCESS_TTL_SECONDS:7200}}

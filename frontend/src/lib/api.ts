@@ -65,6 +65,8 @@ export interface PublicTemplateItem {
   description: string;
   engineType: "FFMPEG_MASHUP" | "AI_VIDEO_API";
   modelLabel: string;
+  llmModelId?: string | null;
+  videoModelId?: string | null;
   estimatedCostCny: number;
   usageCount: number;
   variablesSchema: PromptVariableDef[];
@@ -93,6 +95,8 @@ export interface VideoTaskItem {
   costCny: number;
   billedCny: number;
   downloadUrl?: string;
+  coverUrl?: string;
+  previewUrl?: string;
   mobileQrUrl?: string;
   createdAt: string;
 }
@@ -344,7 +348,7 @@ export const api = {
     request<AdminPromptItem>("/admin/prompts", { method: "POST", body: JSON.stringify(payload) }),
   updateAdminPrompt: (id: string, payload: Record<string, unknown>) =>
     request<AdminPromptItem>(`/admin/prompts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
-  dryRunPrompt: (id: string, variables: Record<string, string>) =>
+  dryRunPrompt: (id: string, variables: Record<string, string>, llmModelId: string) =>
     request<{
       output: string;
       promptTokens: number;
@@ -353,7 +357,7 @@ export const api = {
       latencyMs: number;
       costCny: number;
       billedCny: number;
-    }>(`/admin/prompts/${id}/dry-run`, { method: "POST", body: JSON.stringify({ variables }) }),
+    }>(`/admin/prompts/${id}/dry-run`, { method: "POST", body: JSON.stringify({ variables, llmModelId }) }),
 
   // Admin Analytics
   getAnalyticsOverview: (days = 7) =>

@@ -21,6 +21,7 @@ public class PromptTemplate {
     private String description;
     private String engineType; // FFMPEG_MASHUP | AI_VIDEO_API
     private Long llmModelId;
+    @TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private Long videoModelId;
     private String ttsVoiceCode;
     private String systemPrompt;

@@ -60,10 +60,10 @@ class ProviderPromptBillingTest {
         AppProperties props = new AppProperties();
         props.getCrypto().setMasterKey("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
         crypto = new AesGcmCrypto(props);
-        providerService = new ProviderService(providerMapper, modelMapper, crypto, llmGateway);
+        providerService = new ProviderService(providerMapper, modelMapper, crypto, llmGateway, org.mockito.Mockito.mock(LockedProviderInitializer.class));
         billingService = new BillingService(ledgerMapper, taskMapper, userMapper, templateMapper);
         promptService = new PromptTemplateService(templateMapper, modelMapper, providerMapper,
-                llmGateway, billingService, new ObjectMapper());
+                llmGateway, billingService, new ObjectMapper(), providerService);
     }
 
     @Test
@@ -137,7 +137,7 @@ class ProviderPromptBillingTest {
         tpl.setName("新中式别墅造价科普");
         tpl.setDescription("爆款模板");
         tpl.setEngineType("FFMPEG_MASHUP");
-        tpl.setLlmModelId(2101L);
+        tpl.setLlmModelId(999L);
         tpl.setSystemPrompt("TOP_SECRET_INTERNAL_SYSTEM_PROMPT");
         tpl.setVariablesSchema("[{\"key\":\"地区\",\"label\":\"地区\"}]");
         tpl.setEstimatedCostCny(new BigDecimal("0.110000"));
@@ -149,12 +149,22 @@ class ProviderPromptBillingTest {
         model.setDisplayName("DeepSeek-V3");
 
         when(templateMapper.selectList(any(Wrapper.class))).thenReturn(List.of(tpl));
-        when(modelMapper.selectList(null)).thenReturn(List.of(model));
+        model.setProviderId(4L);
+        model.setCapability("TEXT_LLM");
+        AiProvider ready = new AiProvider();
+        ready.setId(4L);
+        ready.setApiKeyEncrypted("test");
+        when(providerMapper.selectList(any(Wrapper.class))).thenReturn(List.of(ready));
+        when(modelMapper.selectList(any(Wrapper.class))).thenReturn(List.of(model));
 
         List<Map<String, Object>> result = promptService.listPublishedForUser();
         assertEquals(1, result.size());
         assertFalse(result.get(0).containsKey("systemPrompt"), "AC-06: systemPrompt must NEVER be exposed to users");
         assertEquals("DeepSeek-V3", result.get(0).get("modelLabel"));
+        assertEquals(2101L, result.get(0).get("llmModelId"));
+        tpl.setEngineType("AI_VIDEO_API");
+        assertThrows(com.villaai.common.BusinessException.class, () -> promptService.bindForTask(tpl, null, null));
+        assertThrows(com.villaai.common.BusinessException.class, () -> promptService.bindForTask(tpl, 999L, null));
     }
 
     @Test

@@ -3,25 +3,25 @@
 import React, { useEffect, useState } from "react";
 import { Play, Plus, Save, X } from "lucide-react";
 import { AdminShell } from "@/components/admin-shell";
-import { api, type AdminPromptItem, type AiModelItem, type AiProviderItem } from "@/lib/api";
+import { api, type AdminPromptItem, type StudioModelItem, type PromptVariableDef } from "@/lib/api";
 import { formatCny } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, Input } from "@/components/ui/card";
 
-const PRESET_VARS = ["地区", "户型", "造价", "别墅风格", "引流钩子"];
+const PRESET_VARS = ["地区", "尺寸", "户型", "造价", "别墅风格", "引流钩子"];
 
 export default function AdminPromptsPage() {
   const [prompts, setPrompts] = useState<AdminPromptItem[]>([]);
-  const [providers, setProviders] = useState<AiProviderItem[]>([]);
+  const [allModels, setModels] = useState<StudioModelItem[]>([]);
   const [selected, setSelected] = useState<AdminPromptItem | null>(null);
   const [creating, setCreating] = useState(false);
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [engineType, setEngineType] = useState<"FFMPEG_MASHUP" | "AI_VIDEO_API">("FFMPEG_MASHUP");
-  const [llmModelId, setLlmModelId] = useState("");
-  const [videoModelId, setVideoModelId] = useState("");
+  const [textChoice, setLlmModelId] = useState("");
+  const [videoChoice, setVideoModelId] = useState("");
   const [ttsVoiceCode, setTtsVoiceCode] = useState("zh-CN-YunxiNeural");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [estimatedCostCny, setEstimatedCostCny] = useState(0.11);
@@ -32,24 +32,37 @@ export default function AdminPromptsPage() {
   const [dryRunResult, setDryRunResult] = useState<Awaited<ReturnType<typeof api.dryRunPrompt>> | null>(null);
   const [toast, setToast] = useState("");
 
-  const allModels: Array<AiModelItem & { providerName: string }> = providers.flatMap((p) =>
-    (p.models || []).map((m) => ({ ...m, providerName: p.displayName }))
-  );
   const llmModels = allModels.filter((m) => m.capability === "TEXT_LLM");
   const videoModels = allModels.filter((m) => m.capability === "VIDEO_GEN");
 
+  const llmModelId = (llmModels.find(m => m.id === textChoice) ?? llmModels[0])?.id || "";
+  const videoModelId = (videoModels.find(m => m.id === videoChoice) ?? videoModels[0])?.id || "";
+  const missingModel = !llmModelId || (engineType === "AI_VIDEO_API" && !videoModelId);
+
   async function loadAll(keepId?: string) {
-    const [pList, provList] = await Promise.all([api.listAdminPrompts(), api.listProviders()]);
+    const [pList, provList] = await Promise.all([api.listAdminPrompts(), api.listStudioModels()]);
     setPrompts(pList);
-    setProviders(provList);
+    setModels(provList);
     const pick = pList.find((x) => x.id === (keepId || selected?.id)) || pList[0];
-    if (pick && !creating) selectItem(pick);
+    if (pick) selectItem(pick);
   }
 
   useEffect(() => {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function schema(item: AdminPromptItem | null): PromptVariableDef[] {
+    return item?.variablesSchema ? JSON.parse(item.variablesSchema) : [];
+  }
+
+  function defaults(item: AdminPromptItem | null): Record<string, string> {
+    const values: Record<string, string> = {};
+    if (item?.variablesSchema) {
+      for (const v of schema(item)) values[v.key] = v.defaultValue ?? "";
+    }
+    return values;
+  }
 
   function selectItem(item: AdminPromptItem) {
     setCreating(false);
@@ -87,12 +100,14 @@ export default function AdminPromptsPage() {
   async function handleSave() {
     setSaving(true);
     try {
+      const fields = schema(selected);
       const varsUsed = PRESET_VARS.filter((v) => systemPrompt.includes(`{{${v}}}`)).map((v) => ({
         key: v,
         label: v,
         placeholder: `请输入${v}`,
-        defaultValue: v === "地区" ? "湖南长沙" : v === "户型" ? "二层 120㎡" : v === "造价" ? "35万毛坯" : "",
+        defaultValue: "",
         required: false,
+        ...fields.find(field => field.key === v),
       }));
       const payload = {
         name,
@@ -102,7 +117,7 @@ export default function AdminPromptsPage() {
         videoModelId: engineType === "AI_VIDEO_API" && videoModelId ? videoModelId : null,
         ttsVoiceCode,
         systemPrompt,
-        variablesSchema: varsUsed.length > 0 ? varsUsed : [{ key: "地区", label: "地区", defaultValue: "湖南长沙" }],
+        variablesSchema: varsUsed,
         estimatedCostCny,
         status,
       };
@@ -127,7 +142,7 @@ export default function AdminPromptsPage() {
     if (!selected) return;
     setDryRunning(true);
     try {
-      const res = await api.dryRunPrompt(selected.id, { 地区: "湖南长沙", 户型: "二层 120㎡", 造价: "35万毛坯" });
+      const res = await api.dryRunPrompt(selected.id, defaults(selected), llmModelId);
       setDryRunResult(res);
     } catch (e: unknown) {
       setToast(e instanceof Error ? e.message : "试跑失败（请确认已为绑定厂商填写有效 API Key）");
@@ -217,12 +232,12 @@ export default function AdminPromptsPage() {
                   <option value="DRAFT">草稿（仅管理员可见）</option>
                 </select>
                 {!creating && (
-                  <Button variant="secondary" size="sm" disabled={dryRunning} onClick={handleDryRun}>
+                  <Button variant="secondary" size="sm" disabled={dryRunning || !llmModelId} onClick={handleDryRun}>
                     <Play className="h-3.5 w-3.5" />
                     {dryRunning ? "试跑中..." : "试跑测 Token"}
                   </Button>
                 )}
-                <Button size="sm" disabled={saving} onClick={handleSave}>
+                <Button size="sm" disabled={saving || missingModel} onClick={handleSave}>
                   <Save className="h-3.5 w-3.5" />
                   {saving ? "保存中..." : "保存并发布"}
                 </Button>
@@ -260,6 +275,7 @@ export default function AdminPromptsPage() {
                   onChange={(e) => setLlmModelId(e.target.value)}
                   className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800"
                 >
+                  {!llmModels.length && <option value="">暂无可用文案模型</option>}
                   {llmModels.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.displayName} ({m.modelCode})
@@ -290,7 +306,7 @@ export default function AdminPromptsPage() {
                     onChange={(e) => setVideoModelId(e.target.value)}
                     className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800"
                   >
-                    <option value="">请选择视频模型</option>
+                    {!videoModels.length && <option value="">暂无可用视频模型</option>}
                     {videoModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName} ({m.modelCode})

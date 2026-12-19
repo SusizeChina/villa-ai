@@ -35,7 +35,7 @@
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `BACKEND_PORT` | `8089` | 宿主机后端端口，容器内固定 8080 |
 | `WEB_PORT` | `8088` | 宿主机对外 Web 入口端口 |
-| `PUBLIC_BASE_URL` | `http://your-domain-or-ip:8088` | 用于生成手机扫码下载二维码的完整公网/局域网前缀 |
+| `PUBLIC_BASE_URL` | `https://villa.lihq.chat` | 用于生成手机扫码下载二维码的完整公网/局域网前缀 |
 | `MYSQL_ROOT_PASSWORD` | `change_me_root_pwd` | MySQL root 密码 |
 | `MYSQL_DATABASE` | `villa_ai_video` | 数据库名 |
 | `MYSQL_USER` | `villa_app` | 应用账号 |

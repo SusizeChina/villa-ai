@@ -21,6 +21,10 @@ public class LockedProviderInitializer implements ApplicationRunner {
     private final AesGcmCrypto crypto;
     private final Environment env;
 
+    private boolean locked;
+
+    public boolean isLocked() { return locked; }
+
     @Override
     public void run(ApplicationArguments args) throws IOException {
         // IDEA 的工作目录可能是仓库根目录或 backend，避免全局导入其他 .env 配置。
@@ -32,7 +36,8 @@ public class LockedProviderInitializer implements ApplicationRunner {
                 defaults.load(reader);
             }
         }
-        if (!"locked".equals(setting(defaults, "NEXT_PUBLIC_PROVIDER_MODE", ""))) return;
+        locked = "locked".equals(setting(defaults, "NEXT_PUBLIC_PROVIDER_MODE", ""));
+        if (!locked) return;
         String key = env.getProperty("LOCKED_PROVIDER_API_KEY",
                 setting(defaults, "NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY", "")).trim();
         if (key.isBlank()) return;

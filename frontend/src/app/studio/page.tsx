@@ -45,14 +45,17 @@ export default function StudioPage() {
   const [templates, setTemplates] = useState<PublicTemplateItem[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [studioModels, setStudioModels] = useState<StudioModelItem[]>([]);
+  const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) || templates[0];
   const [llmChoice, setLlmChoice] = useState<string>();
   const textModels = studioModels.filter(
     (m) => m.capability === "TEXT_LLM" && (!isLocked || m.providerCode === "sub2api")
   );
   const selectedLlmModelId = (!isLocked && llmChoice === "")
     ? ""
-    : (textModels.find((m) => m.id === llmChoice) ?? textModels[0])?.id ?? "";
-  const [selectedVideoModelId, setSelectedVideoModelId] = useState<string>("");
+    : (textModels.find((m) => m.id === (llmChoice ?? selectedTemplate?.llmModelId)) ?? textModels[0])?.id ?? "";
+  const [videoChoice, setSelectedVideoModelId] = useState<string>();
+  const videoModels = studioModels.filter(m => m.capability === "VIDEO_GEN" && (!isLocked || m.providerCode === "sub2api"));
+  const selectedVideoModelId = (videoModels.find(m => m.id === (videoChoice ?? selectedTemplate?.videoModelId)) ?? videoModels[0])?.id ?? "";
   const [variables, setVariables] = useState<Record<string, string>>({});
   const [batchCount, setBatchCount] = useState<number>(3);
   const [dedupEnabled, setDedupEnabled] = useState<boolean>(true);
@@ -61,9 +64,9 @@ export default function StudioPage() {
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState("");
   const [qrTask, setQrTask] = useState<VideoTaskItem | null>(null);
+  const [originalPreview, setOriginalPreview] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
   const [previewTask, setPreviewTask] = useState<VideoTaskItem | null>(null);
-
-  const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) || templates[0];
 
   const loadAll = useCallback(async () => {
     try {
@@ -79,10 +82,6 @@ export default function StudioPage() {
       setTemplates(tplList);
       setStudioModels(modelList);
       setTasks(taskPage.records || []);
-      const videoModels = modelList.filter((m) => m.capability === "VIDEO_GEN");
-      if (videoModels.length > 0 && (!selectedVideoModelId || !videoModels.some((m) => m.id === selectedVideoModelId))) {
-        setSelectedVideoModelId(videoModels[0].id);
-      }
       if (tplList.length > 0 && !selectedTemplateId) {
         selectTemplate(tplList[0]);
       }
@@ -92,7 +91,7 @@ export default function StudioPage() {
     } catch {
       // Handled by api 401 redirect
     }
-  }, [selectedTemplateId, selectedAssetIds.length, selectedVideoModelId]);
+  }, [selectedTemplateId, selectedAssetIds.length]);
 
   useEffect(() => {
     if (!getStoredUser()) {
@@ -123,6 +122,8 @@ export default function StudioPage() {
 
   function selectTemplate(tpl: PublicTemplateItem) {
     setSelectedTemplateId(tpl.id);
+    setLlmChoice(undefined);
+    setSelectedVideoModelId(undefined);
     const defaults: Record<string, string> = {};
     (tpl.variablesSchema || []).forEach((v) => {
       defaults[v.key] = v.defaultValue || "";
@@ -168,6 +169,10 @@ export default function StudioPage() {
     }
     if (!selectedTemplate) {
       showToast("请先选择预置提示词模板");
+      return;
+    }
+    if (selectedTemplate.engineType === "AI_VIDEO_API" && !selectedVideoModelId) {
+      showToast("暂无可用图生视频模型");
       return;
     }
     if (selectedAssetIds.length === 0) {
@@ -361,6 +366,10 @@ export default function StudioPage() {
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {templates.map((tpl) => {
                 const isSel = selectedTemplate?.id === tpl.id;
+                const isVideo = tpl.engineType === "AI_VIDEO_API";
+                const options = isVideo ? videoModels : textModels;
+                const configured = isVideo ? tpl.videoModelId : tpl.llmModelId;
+                const model = options.find(m => m.id === configured) ?? options[0];
                 return (
                   <button
                     key={tpl.id}
@@ -388,10 +397,10 @@ export default function StudioPage() {
                       </p>
                     </div>
                     <div className="mt-2.5 flex items-center justify-between">
-                      <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                        {tpl.engineType === "AI_VIDEO_API" ? "AI图生视频" : "混剪+去重"} · {tpl.modelLabel}
+                      <span className="min-w-0 truncate rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                        {isVideo ? "AI图生视频" : "混剪+去重"} · {model?.modelCode || "暂无可用模型"}
                       </span>
-                      <span className="font-mono text-[11px] font-bold text-[#4F46E5]">
+                      <span className="shrink-0 font-mono text-[11px] font-bold text-[#4F46E5]">
                         ~{formatCny(tpl.estimatedCostCny, 2)}/条
                       </span>
                     </div>
@@ -449,9 +458,8 @@ export default function StudioPage() {
                     onChange={(e) => setSelectedVideoModelId(e.target.value)}
                     className="h-9 w-full rounded-[10px] border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
                   >
-                    <option value="">跟随模板默认视频模型</option>
-                    {studioModels
-                      .filter((m) => m.capability === "VIDEO_GEN")
+                    {!videoModels.length && <option value="">暂无可用视频模型</option>}
+                    {videoModels
                       .map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.providerName} · {m.modelCode}
@@ -556,8 +564,10 @@ export default function StudioPage() {
                     >
                       {/* 9:16 Cover */}
                       <div
-                        onClick={() => canDownload && setPreviewTask(t)}
-                        className={`flex h-40 w-24 shrink-0 flex-col items-center justify-between rounded-lg p-2 text-white ${
+                        role="button" tabIndex={canDownload ? 0 : -1} aria-label="播放成片预览"
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
+                        onClick={() => { if (canDownload) { setOriginalPreview(!t.previewUrl); setPreviewError(false); setPreviewTask(t); } }}
+                        className={`relative isolate overflow-hidden flex h-40 w-24 shrink-0 flex-col items-center justify-between rounded-lg p-2 text-white ${
                           canDownload
                             ? "cursor-pointer bg-gradient-to-br from-blue-900 to-indigo-600"
                             : isFail
@@ -565,7 +575,8 @@ export default function StudioPage() {
                             : "bg-slate-900"
                         }`}
                       >
-                        <span className="self-start rounded bg-black/40 px-1.5 py-0.5 font-mono text-[9px]">
+                        {canDownload && t.coverUrl && <img src={t.coverUrl} loading="lazy" alt="" onError={e => {e.currentTarget.hidden = true;}} className="absolute inset-0 -z-10 h-full w-full object-cover" />}
+                        <span className="self-start rounded bg-black/60 px-1.5 py-0.5 font-mono text-[9px]">
                           {t.engineType === "AI_VIDEO_API" ? "AI视频" : "1080P"}
                         </span>
                         {canDownload ? (
@@ -735,7 +746,15 @@ export default function StudioPage() {
             >
               <X className="h-4 w-4" />
             </button>
-            <video src={previewTask.downloadUrl} controls autoPlay className="max-h-[75vh] w-full" />
+            <div className="bg-slate-900 px-4 py-3 text-xs text-white">
+              {originalPreview ? "原片预览" : "压缩预览 · 首次加载需要转码"}
+              {!originalPreview && <button className="ml-3 text-indigo-200 underline" onClick={() => setOriginalPreview(true)}>切换原片</button>}
+            </div>
+            {previewError ? <p className="p-8 text-sm text-white">视频加载失败，请刷新任务列表后重试</p> : (
+              <video src={originalPreview ? previewTask.downloadUrl : previewTask.previewUrl} poster={previewTask.coverUrl}
+                onError={() => originalPreview ? setPreviewError(true) : setOriginalPreview(true)}
+                controls autoPlay playsInline className="max-h-[72vh] w-full" />
+            )}
             <div className="flex items-center justify-between bg-slate-900 px-4 py-3 text-white">
               <span className="truncate text-xs">{previewTask.generatedTitle}</span>
               <Button

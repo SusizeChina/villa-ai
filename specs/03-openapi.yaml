@@ -195,7 +195,7 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: 模板卡片列表（含变量 schema、引擎类型、展示预估单价）
+          description: 模板卡片列表（含变量、引擎、单价、有效 llmModelId、videoModelId 和 modelLabel）
 
   /studio/tasks:
     post:
@@ -425,6 +425,7 @@ paths:
             schema:
               type: object
               properties:
+                llmModelId: { type: integer, format: int64, description: 试跑时选中的可用文案模型 }
                 variables:
                   type: object
                   additionalProperties: { type: string }
@@ -740,7 +741,7 @@ components:
 
     PromptTemplateRequest:
       type: object
-      required: [name, description, engineType, llmModelId, systemPrompt]
+      required: [name, description, engineType, systemPrompt]
       properties:
         name: { type: string }
         description: { type: string }

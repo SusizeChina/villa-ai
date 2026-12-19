@@ -26,6 +26,7 @@ public class ProviderService {
     private final AiModelMapper modelMapper;
     private final AesGcmCrypto crypto;
     private final LlmGateway llmGateway;
+    private final LockedProviderInitializer mode;
 
     public List<Map<String, Object>> listAllWithModels() {
         List<AiProvider> providers = providerMapper.selectList(
@@ -64,6 +65,7 @@ public class ProviderService {
                         .orderByAsc(AiProvider::getSortOrder, AiProvider::getId));
         Map<Long, AiProvider> readyProviderMap = new LinkedHashMap<>();
         for (AiProvider p : providers) {
+            if (mode.isLocked() && !"sub2api".equals(p.getProviderCode())) continue;
             if (p.getApiKeyEncrypted() != null && !p.getApiKeyEncrypted().isBlank()) {
                 readyProviderMap.put(p.getId(), p);
             }

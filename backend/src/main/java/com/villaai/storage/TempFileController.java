@@ -29,6 +29,7 @@ import java.util.Map;
 public class TempFileController {
     private final LocalFileStorageService storageService;
     private final VideoTaskMapper taskMapper;
+    private final VideoPreviewService previews;
     private final VideoTaskOrchestrator orchestrator;
     private final ObjectMapper objectMapper;
 
@@ -40,6 +41,7 @@ public class TempFileController {
             @PathVariable Long taskId,
             @RequestParam long exp,
             @RequestParam String sig,
+            @RequestParam(defaultValue = "original") String variant,
             @RequestParam(defaultValue = "false") boolean attachment) {
         if (!storageService.verifySignedTempToken(taskId, exp, sig)) {
             throw BusinessException.forbidden("临时下载链接已过期或签名无效");
@@ -51,6 +53,21 @@ public class TempFileController {
         Path path = storageService.resolveLocalPath(task.getOutputStoragePath());
         if (!Files.exists(path)) {
             throw BusinessException.notFound("临时视频文件不存在或已被清理");
+        }
+        if (!attachment && ("cover".equals(variant) || "preview".equals(variant))) {
+            boolean cover = "cover".equals(variant);
+            try {
+                Path derived = previews.render(path, cover);
+                return ResponseEntity.ok().header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .header(HttpHeaders.CACHE_CONTROL, "private, no-cache")
+                        .contentType(cover ? MediaType.IMAGE_JPEG : MediaType.parseMediaType("video/mp4"))
+                        .body(new FileSystemResource(derived));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ResponseEntity.status(503).build();
+            } catch (java.io.IOException e) {
+                return ResponseEntity.status(503).build();
+            }
         }
         Resource resource = new FileSystemResource(path);
         String disp = (attachment ? "attachment" : "inline") + "; filename=\"" + task.getTaskNo() + ".mp4\"";

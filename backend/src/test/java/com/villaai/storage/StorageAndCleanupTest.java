@@ -77,6 +77,8 @@ class StorageAndCleanupTest {
         // 临时签名链接过期与篡改校验
         long futureExp = Instant.now().getEpochSecond() + 3600;
         long pastExp = Instant.now().getEpochSecond() - 60;
+        assertTrue(storage.createSignedMobileLandingUrl(9001L, futureExp)
+                .startsWith("https://villa.lihq.chat/download?taskId=9001&"));
         String validSig = signer.sign("temp:9001:" + futureExp);
         assertTrue(storage.verifySignedTempToken(9001L, futureExp, validSig));
         assertFalse(storage.verifySignedTempToken(9002L, futureExp, validSig));
@@ -95,6 +97,8 @@ class StorageAndCleanupTest {
 
         byte[] dummyVideo = new byte[1024 * 512]; // 0.5 MB
         StorageService.StoredFile stored = storage.store("temp/20261216/VID-EXPIRED.mp4", new ByteArrayInputStream(dummyVideo));
+        storage.store(stored.storagePath() + VideoPreviewService.COVER, new ByteArrayInputStream(dummyVideo));
+        storage.store(stored.storagePath() + VideoPreviewService.PREVIEW, new ByteArrayInputStream(dummyVideo));
         assertTrue(storage.exists(stored.storagePath()));
 
         VideoTask expiredTask = new VideoTask();
@@ -109,7 +113,7 @@ class StorageAndCleanupTest {
 
         VideoTaskOrchestrator orchestrator = new VideoTaskOrchestrator(
                 taskMapper, assetMapper, templateMapper, userMapper, authService, walletService,
-                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper());
+                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class));
         orchestrator.init();
 
         Map<String, Object> report = orchestrator.executeCleanupNow();
@@ -117,6 +121,8 @@ class StorageAndCleanupTest {
         assertEquals(1, report.get("cleanedCount"));
         assertEquals(0.5, (Double) report.get("freedMb"), 0.01);
         assertFalse(storage.exists(stored.storagePath()), "AC-10: Expired temp file must be physically removed");
+        assertFalse(storage.exists(stored.storagePath() + VideoPreviewService.COVER));
+        assertFalse(storage.exists(stored.storagePath() + VideoPreviewService.PREVIEW));
         assertEquals("EXPIRED", expiredTask.getFileStatus());
         verify(taskMapper, times(1)).updateById(expiredTask);
     }
@@ -141,7 +147,7 @@ class StorageAndCleanupTest {
 
         VideoTaskOrchestrator orchestrator = new VideoTaskOrchestrator(
                 taskMapper, assetMapper, templateMapper, userMapper, authService, walletService,
-                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper());
+                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class));
         orchestrator.init();
 
         int recovered = orchestrator.pollPendingTasks();
