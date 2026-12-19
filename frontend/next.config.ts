@@ -80,6 +80,7 @@ function loadRepoRootEnv(): Record<string, string> {
 
     const parsed = parseDotEnv(fs.readFileSync(envPath, "utf8"));
     for (const [key, value] of Object.entries(parsed)) {
+      if (key === "NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY") continue;
       const isFrontendVar = key.startsWith("NEXT_PUBLIC_") || key === "DEV_BACKEND_URL";
       if (!isFrontendVar || process.env[key] !== undefined) continue;
 
@@ -93,6 +94,8 @@ function loadRepoRootEnv(): Record<string, string> {
   return injectedPublicEnv;
 }
 
+// 该配置仅由后端使用，禁止 Next.js 将其内联到客户端。
+delete process.env.NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY;
 const rootPublicEnv = loadRepoRootEnv();
 const isProd = process.env.NODE_ENV === "production";
 const devBackendUrl = (process.env.DEV_BACKEND_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
