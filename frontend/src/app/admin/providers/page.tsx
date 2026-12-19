@@ -223,9 +223,14 @@ export default function AdminProvidersPage() {
 
   function updateModelField(idx: number, field: keyof AiModelItem, val: string | number) {
     setModels((prev) => prev.map((m, i) => (i === idx ? { ...m, [field]: val } : m)));
+    setModelsDirty(true);
   }
 
   async function handleSave() {
+    if (models.some(m => m.capability === "VIDEO_GEN" && (m.unitPriceCny <= 0 || m.displayMultiplier <= 0))) {
+      setToast("请填写视频模型的实际单价和对外倍率，均须大于 0");
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -584,7 +589,21 @@ export default function AdminProvidersPage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate font-mono font-bold text-slate-800">{m.modelCode}</span>
                         <div className="flex items-center gap-1.5">
-                          <Badge variant="info">{m.capability}</Badge>
+                          <select aria-label="模型用途" className="rounded border px-1 py-1 text-xs" value={m.capability === "VIDEO_GEN" ? m.billingUnit : m.capability}
+                            onChange={e => {
+                              const kind = e.target.value;
+                              const video = kind === "PER_SECOND" || kind === "PER_VIDEO";
+                              setModels(prev => prev.map((item,i) => i !== idx ? item : {
+                                ...item, capability: video ? "VIDEO_GEN" : kind === "TTS_VOICE" ? "TTS_VOICE" : "TEXT_LLM",
+                                billingUnit: video ? kind : kind === "TTS_VOICE" ? "PER_10K_CHARS" : "PER_1M_TOKENS",
+                              }));
+                              setModelsDirty(true);
+                            }}>
+                            <option value="TEXT_LLM">文案</option>
+                            <option value="PER_VIDEO">视频 · 按次</option>
+                            <option value="PER_SECOND">视频 · 按秒</option>
+                            <option value="TTS_VOICE">语音</option>
+                          </select>
                           <button
                             type="button"
                             title="移除该模型"
@@ -621,7 +640,7 @@ export default function AdminProvidersPage() {
                           </>
                         ) : (
                           <div className="col-span-2">
-                            <span className="text-[10px] text-slate-400">单次/每秒 ¥</span>
+                            <span className="text-[10px] text-slate-400">{m.billingUnit === "PER_SECOND" ? "每秒 ¥" : m.billingUnit === "PER_VIDEO" ? "每次 ¥" : "每万字 ¥"}</span>
                             <Input
                               type="number"
                               step="0.01"

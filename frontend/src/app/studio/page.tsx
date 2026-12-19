@@ -25,6 +25,8 @@ import {
   clearAuthSession,
   getStoredUser,
   type MediaAssetItem,
+  type Complexity,
+  type RenderProfile,
   type PublicTemplateItem,
   type StudioModelItem,
   type UserProfile,
@@ -41,11 +43,16 @@ export default function StudioPage() {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [assets, setAssets] = useState<MediaAssetItem[]>([]);
+  const [illustrated, setIllustrated] = useState(true);
+  const [profiles, setProfiles] = useState<RenderProfile[]>([]);
+  const [complexity, setComplexity] = useState<Complexity>("STANDARD");
+  const profile = profiles.find(p => p.code === complexity);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [templates, setTemplates] = useState<PublicTemplateItem[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [studioModels, setStudioModels] = useState<StudioModelItem[]>([]);
   const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) || templates[0];
+  const [useLocal, setUseLocal] = useState(false);
   const [llmChoice, setLlmChoice] = useState<string>();
   const textModels = studioModels.filter(
     (m) => m.capability === "TEXT_LLM" && (!isLocked || m.providerCode === "sub2api")
@@ -55,9 +62,14 @@ export default function StudioPage() {
     : (textModels.find((m) => m.id === (llmChoice ?? selectedTemplate?.llmModelId)) ?? textModels[0])?.id ?? "";
   const [videoChoice, setSelectedVideoModelId] = useState<string>();
   const videoModels = studioModels.filter(m => m.capability === "VIDEO_GEN" && (!isLocked || m.providerCode === "sub2api"));
-  const selectedVideoModelId = (videoModels.find(m => m.id === (videoChoice ?? selectedTemplate?.videoModelId)) ?? videoModels[0])?.id ?? "";
+  const videoModel = videoModels.find(m => m.id === (videoChoice ?? selectedTemplate?.videoModelId)) ?? videoModels[0];
+  const selectedVideoModelId = videoModel?.id;
+  const preferAi = selectedTemplate?.engineType === "AI_VIDEO_API";
+  const external = preferAi && !useLocal && !!videoModel;
+  const productionFee = (p: RenderProfile) => external
+    ? Number((Number(videoModel.clipBilledCny) * p.shots).toFixed(6)) : Number(p.feeCny);
   const [variables, setVariables] = useState<Record<string, string>>({});
-  const [batchCount, setBatchCount] = useState<number>(3);
+  const [batchCount, setBatchCount] = useState<number>(1);
   const [dedupEnabled, setDedupEnabled] = useState<boolean>(true);
   const [tasks, setTasks] = useState<VideoTaskItem[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -70,28 +82,27 @@ export default function StudioPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [me, assetList, tplList, modelList, taskPage] = await Promise.all([
+      const [me, assetList, tplList, modelList, taskPage, rates] = await Promise.all([
         api.me(),
         api.listAssets("ALL"),
         api.listPublicTemplates(),
-        api.listStudioModels().catch(() => [] as StudioModelItem[]),
+        api.listStudioModels(),
         api.listTasks(1, 15),
+        api.listRenderProfiles().catch(() => [] as RenderProfile[]),
       ]);
       setUser(me);
-      setAssets(assetList);
+      setProfiles(rates);
+      setAssets(assetList.filter(a => a.mediaType !== "AUDIO_BGM"));
       setTemplates(tplList);
       setStudioModels(modelList);
       setTasks(taskPage.records || []);
       if (tplList.length > 0 && !selectedTemplateId) {
         selectTemplate(tplList[0]);
       }
-      if (assetList.length > 0 && selectedAssetIds.length === 0) {
-        setSelectedAssetIds(assetList.slice(0, 4).map((a) => a.id));
-      }
     } catch {
-      // Handled by api 401 redirect
+      showToast("工作台数据加载失败，请刷新后重试");
     }
-  }, [selectedTemplateId, selectedAssetIds.length]);
+  }, [selectedTemplateId]);
 
   useEffect(() => {
     if (!getStoredUser()) {
@@ -171,12 +182,12 @@ export default function StudioPage() {
       showToast("请先选择预置提示词模板");
       return;
     }
-    if (selectedTemplate.engineType === "AI_VIDEO_API" && !selectedVideoModelId) {
+    if (external && !selectedVideoModelId) {
       showToast("暂无可用图生视频模型");
       return;
     }
-    if (selectedAssetIds.length === 0) {
-      showToast("请先上传或勾选至少 1 个图片/视频素材");
+    if (!illustrated && selectedAssetIds.length === 0) {
+      showToast("请选择图片或视频，或切换为免上传图纸");
       return;
     }
     setSubmitting(true);
@@ -184,8 +195,11 @@ export default function StudioPage() {
       const res = await api.submitTasks({
         templateId: selectedTemplate.id,
         llmModelId: selectedLlmModelId || undefined,
-        videoModelId: selectedTemplate.engineType === "AI_VIDEO_API" && selectedVideoModelId ? selectedVideoModelId : undefined,
-        assetIds: selectedAssetIds,
+        videoModelId: external ? selectedVideoModelId : undefined,
+        assetIds: illustrated ? [] : selectedAssetIds,
+        complexity,
+        useLocal: !external,
+        quotedFeeCny: profile && productionFee(profile),
         variables,
         count: batchCount,
         dedupEnabled,
@@ -224,7 +238,8 @@ export default function StudioPage() {
     router.replace("/login/");
   }
 
-  const estimatedTotal = Number(selectedTemplate?.estimatedCostCny || 0.11) * batchCount;
+  const templateEstimate = Number(selectedTemplate?.estimatedCostCny ?? 0.12);
+  const estimatedTotal = (templateEstimate + (profile ? productionFee(profile) : 0)) * batchCount;
   const remainQuota = Math.max(0, (user?.dailyQuota || 20) - (user?.todayUsed || 0));
 
   return (
@@ -298,17 +313,29 @@ export default function StudioPage() {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-bold text-slate-900">
-                ① 上传乡村别墅素材（已选 {selectedAssetIds.length} 个）
+                ① 选择画面来源
               </h2>
-              <span className="text-xs text-slate-400">MP4 / MOV / JPG / PNG</span>
+              <span className="text-xs text-slate-500">{illustrated ? "无需上传照片或视频" : "已选 " + selectedAssetIds.length + " 个"}</span>
             </div>
 
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+              {[true, false].map(auto => (
+                <button key={String(auto)} type="button" aria-pressed={illustrated === auto} onClick={() => setIllustrated(auto)}
+                  className={"flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-semibold " + (illustrated === auto ? "bg-white text-indigo-600 shadow-sm" : "text-slate-600")}>
+                  {auto ? <Sparkles className="h-4 w-4" /> : <Upload className="h-4 w-4" />}
+                  {auto ? "免上传图纸" : "使用我的素材"}
+                </button>
+              ))}
+            </div>
+            {illustrated ? (
+              <p className="text-xs leading-5 text-slate-600">按模板与面宽、进深排版静态建筑图纸，配上 AI 文案和字幕。图纸直接切换，无动画，仅供方案讲解。</p>
+            ) : <>
             <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[10px] border-2 border-dashed border-slate-300 bg-slate-50 py-6 text-center transition-colors hover:border-[#4F46E5] hover:bg-indigo-50/40">
               <Upload className="h-5 w-5 text-[#4F46E5]" />
               <span className="text-xs font-semibold text-slate-800">
-                {uploading ? "正在上传素材到服务端..." : "拖拽或点击上传实拍工地视频、航拍或别墅效果图"}
+                {uploading ? "正在上传素材到服务端..." : "点击上传参考图纸、建筑图片或视频"}
               </span>
-              <span className="text-[11px] text-slate-400">单次最多选 12 个素材 · 自动适配 9:16 竖屏</span>
+              <span className="text-[11px] text-slate-400">{external ? "按选中顺序轮用参考图，视频取首帧，每段一张" : "单次最多选 12 个素材 · 自动适配 9:16 竖屏"}</span>
               <input
                 type="file"
                 multiple
@@ -320,7 +347,7 @@ export default function StudioPage() {
 
             {assets.length > 0 && (
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {assets.slice(0, 8).map((a) => {
+                {assets.slice(0, 12).map((a) => {
                   const active = selectedAssetIds.includes(a.id);
                   return (
                     <div
@@ -355,6 +382,7 @@ export default function StudioPage() {
                 })}
               </div>
             )}
+            </>}
           </div>
 
           {/* Step 2: Select Admin Preset Prompt Templates */}
@@ -366,7 +394,7 @@ export default function StudioPage() {
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {templates.map((tpl) => {
                 const isSel = selectedTemplate?.id === tpl.id;
-                const isVideo = tpl.engineType === "AI_VIDEO_API";
+                const isVideo = !useLocal && tpl.engineType === "AI_VIDEO_API" && videoModels.length > 0;
                 const options = isVideo ? videoModels : textModels;
                 const configured = isVideo ? tpl.videoModelId : tpl.llmModelId;
                 const model = options.find(m => m.id === configured) ?? options[0];
@@ -398,10 +426,10 @@ export default function StudioPage() {
                     </div>
                     <div className="mt-2.5 flex items-center justify-between">
                       <span className="min-w-0 truncate rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                        {isVideo ? "AI图生视频" : "混剪+去重"} · {model?.modelCode || "暂无可用模型"}
+                        {isVideo ? "AI 图纸" : illustrated ? "本地图纸" : "素材混剪"} · {model?.modelCode || "暂无可用模型"}
                       </span>
                       <span className="shrink-0 font-mono text-[11px] font-bold text-[#4F46E5]">
-                        ~{formatCny(tpl.estimatedCostCny, 2)}/条
+                        文案预估 {formatCny(tpl.estimatedCostCny, 2)}
                       </span>
                     </div>
                   </button>
@@ -450,9 +478,20 @@ export default function StudioPage() {
                     ))}
                 </select>
               </div>
-              {selectedTemplate?.engineType === "AI_VIDEO_API" && (
+              {preferAi && <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-indigo-800">{external ? "AI 生成 · 原生配音优先" : "备用方案 · 本地合成"}</span>
+                  {videoModel && <button type="button" className="text-xs font-medium text-indigo-700 underline" onClick={() => setUseLocal(!useLocal)}>
+                    {useLocal ? "切回 AI 生成" : "改用本地合成"}
+                  </button>}
+                </div>
+                <p className="text-xs leading-5 text-slate-600">{external
+                  ? "由视频模型生成图纸与普通话旁白，静态切换并烧录中文字幕。缺少有效音轨时补配音。"
+                  : (videoModel ? "已选本地合成。" : "当前无可用视频模型，已切换到合成方案。") + "使用 AI 文案、本地画面和中文配音。"}</p>
+              </div>}
+              {external && (
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-slate-600">图生视频大模型</label>
+                  <label className="text-[11px] font-medium text-slate-600">AI 视频模型</label>
                   <select
                     value={selectedVideoModelId}
                     onChange={(e) => setSelectedVideoModelId(e.target.value)}
@@ -470,6 +509,23 @@ export default function StudioPage() {
               )}
             </div>
 
+            <fieldset className="space-y-2.5">
+              <legend className="text-sm font-bold text-slate-900">④ 生成复杂度</legend>
+              <div className="grid grid-cols-3 gap-2">
+                {profiles.map(p => (
+                  <button key={p.code} type="button" aria-pressed={complexity === p.code} onClick={() => setComplexity(p.code)}
+                    className={"relative space-y-1 rounded-xl border px-2.5 py-3 text-left " + (complexity === p.code ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600" : "border-slate-200 hover:border-indigo-300")}>
+                    <span className="flex items-center justify-between text-sm font-semibold">{p.label}{complexity === p.code && <Check className="h-4 w-4 text-indigo-600" />}</span>
+                    <span className="block text-[11px] text-slate-600">{p.width}P · {p.fps} 帧</span>
+                    <span className="block text-[11px] text-slate-600">{external ? p.shots + " 段 × 5 秒" : illustrated ? p.shots + " 张建筑图纸" : ({BASIC:"快速编码", STANDARD:"高清混剪", PREMIUM:"高码率精剪"})[p.code]}</span>
+                    <span className="block text-xs font-semibold text-indigo-700">{formatCny(productionFee(p), 3)}/条</span>
+                  </button>
+                ))}
+              </div>
+              {(illustrated || external) && profile && <p className="text-xs text-slate-600">{profile.sheets.join(" · ")}</p>}
+              {profile ? <p className="text-[11px] leading-5 text-slate-500">上方为单条{external ? "视频模型费用" : "渲染费"}，另按文案模型实际用量结算。文案预估 {formatCny(templateEstimate, 2)}/条。</p>
+                : <p className="text-xs text-red-600">暂时无法获取渲染报价，请刷新页面重试。</p>}
+            </fieldset>
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-slate-50 px-3.5 py-2.5">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-medium text-slate-600">批量生成：</span>
@@ -503,12 +559,12 @@ export default function StudioPage() {
 
           <div className="space-y-3 pt-1">
             <div className="flex items-center justify-between rounded-[10px] bg-[#EEF2FF] px-3.5 py-2.5 text-xs text-[#4F46E5]">
-              <span>按模板预估本次消耗（共 {batchCount} 条，按实多退少补）</span>
+              <span>{external && profile ? "共 " + (batchCount * profile.shots) + " 次视频调用 · " : ""}预计冻结 {batchCount} 条费用（按实结算）</span>
               <span className="font-mono font-bold">~{formatCny(estimatedTotal, 2)}</span>
             </div>
             <Button
               size="lg"
-              disabled={submitting}
+              disabled={submitting || uploading || !selectedTemplate || (!profile || !Number.isFinite(estimatedTotal)) || (isLocked && !selectedLlmModelId)}
               onClick={handleGenerate}
               className="w-full"
             >
@@ -577,7 +633,7 @@ export default function StudioPage() {
                       >
                         {canDownload && t.coverUrl && <img src={t.coverUrl} loading="lazy" alt="" onError={e => {e.currentTarget.hidden = true;}} className="absolute inset-0 -z-10 h-full w-full object-cover" />}
                         <span className="self-start rounded bg-black/60 px-1.5 py-0.5 font-mono text-[9px]">
-                          {t.engineType === "AI_VIDEO_API" ? "AI视频" : "1080P"}
+                          {t.engineType === "AI_VIDEO_API" ? "AI视频" : (profiles.find(p => p.code === t.complexity)?.width ?? 1080) + "P"}
                         </span>
                         {canDownload ? (
                           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow">
@@ -671,6 +727,7 @@ export default function StudioPage() {
                               <span className="font-bold text-[#4F46E5]">
                                 实耗: {formatCny(t.billedCny, 3)}
                               </span>
+                              {t.complexity && <span className="text-slate-600">{t.engineType === "AI_VIDEO_API" ? "AI 生成" : t.illustrated ? "图纸" : "混剪"} · {profiles.find(p => p.code === t.complexity)?.label}{t.engineType !== "AI_VIDEO_API" && " · 含渲染费 " + formatCny(t.renderFeeCny ?? 0, 2)}</span>}
                               {t.outputMd5 && (
                                 <span className="text-emerald-600">
                                   去重MD5: #{t.outputMd5.slice(0, 6).toUpperCase()}

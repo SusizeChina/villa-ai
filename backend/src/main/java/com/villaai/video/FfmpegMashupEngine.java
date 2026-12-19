@@ -34,7 +34,7 @@ import java.util.function.BiConsumer;
 
 /**
  * 引擎 A (FFMPEG_MASHUP)：
- * 文本大模型写差异化抖音脚本 → 字幕时间轴与音轨合成 → FFmpeg 1080x1920 竖屏混剪 + 抖音防搬运多维去重。
+ * 文本大模型写差异化抖音脚本 → 字幕时间轴与音轨合成 → FFmpeg 多档竖屏混剪 + 抖音防搬运多维去重。
  */
 @Slf4j
 @Service
@@ -62,6 +62,7 @@ public class FfmpegMashupEngine {
 
     public EngineOutput execute(VideoTask task, PromptTemplate tpl, List<MediaAsset> assets,
                                 Map<String, String> variables, BiConsumer<String, Integer> progressCallback) {
+        RenderProfile quality = RenderProfile.parse(task.getComplexity());
         Long effectiveLlmModelId = tpl.getLlmModelId();
         if (variables != null && variables.get("_llmModelId") != null && !variables.get("_llmModelId").isBlank()) {
             try {
@@ -75,11 +76,14 @@ public class FfmpegMashupEngine {
 
         // 1. SCRIPT_GEN: 调用文本大模型生成差异化脚本 JSON
         progressCallback.accept("SCRIPT_GEN", 18);
-        String renderedPrompt = PromptTemplateService.renderPrompt(tpl.getSystemPrompt(), variables);
+        String renderedPrompt = ArchitecturalStyle.script(PromptTemplateService.renderPrompt(tpl.getSystemPrompt(), variables));
         String diversityInstruction = String.format(
-                "这是本批次的第 %d 条差异化去重视频（随机种子：%s）。请确保开头3秒钩子、句式与镜头节奏完全独特，严格返回 JSON。",
+                "这是本批次的第 %d 条差异化去重视频（随机种子：%s）。请确保开头3秒钩子、句式与讲解重点完全独特，严格返回 JSON。",
                 task.getBatchIndex(), task.getBatchId().substring(0, 8));
 
+        if (assets.isEmpty()) {
+            diversityInstruction += "先讲正立面，再讲首层平面和剖面，围绕层数、面宽、进深和家庭需求讲解。";
+        }
         LlmResponse llmResp = llmGateway.chat(llmProvider, llmModel, renderedPrompt, diversityInstruction);
         UsageLedger llmLedger = billingService.recordLlmUsage(
                 task.getId(), task.getUserId(), llmProvider, llmModel, "SCRIPT_LLM", llmResp);
@@ -98,32 +102,39 @@ public class FfmpegMashupEngine {
                 Collections.shuffle(orderedAssets, rng);
             }
 
-            List<ScriptJsonParser.Segment> segments = script.segments();
-            int totalDurationSec = segments.stream().mapToInt(ScriptJsonParser.Segment::durationSec).sum();
-            totalDurationSec = Math.max(8, Math.min(60, totalDurationSec));
+            var track = VideoNarration.synthesize(workDir, script.segments(), tpl.getTtsVoiceCode());
 
-            Path srtFile = workDir.resolve("subtitles.srt");
-            writeSrt(srtFile, segments);
-
-            // 3. RENDERING: FFmpeg 逐片段规范化为 1080x1920 竖屏 + 防搬运滤镜 + 字幕烧录
+            // 3. RENDERING: FFmpeg 按档位规范化为竖屏 + 防搬运滤镜 + 字幕烧录
             progressCallback.accept("RENDERING", 68);
             List<Path> normalizedClips = new ArrayList<>();
-            int clipCount = Math.max(1, orderedAssets.size());
-            int secPerClip = Math.max(3, (int) Math.ceil((double) totalDurationSec / clipCount));
+            VillaIllustration drawing = assets.isEmpty() ? new VillaIllustration(tpl, variables) : null;
+            int clipCount = drawing == null ? orderedAssets.size() : quality.shots;
+            int totalFrames = Math.max(clipCount, (int)Math.ceil(track.millis() * quality.fps / 1000.0));
 
-            boolean dedup = task.getDedupEnabled() != null && task.getDedupEnabled() == 1;
+            boolean dedup = drawing == null && task.getDedupEnabled() != null && task.getDedupEnabled() == 1;
             double brightness = dedup ? (rng.nextDouble() * 0.04 - 0.02) : 0.0;
             double contrast = dedup ? (1.0 + rng.nextDouble() * 0.06 - 0.03) : 1.0;
             double saturation = dedup ? (1.0 + rng.nextDouble() * 0.08 - 0.04) : 1.0;
             double zoomFactor = dedup ? (1.02 + rng.nextDouble() * 0.04) : 1.0;
             double speedFactor = dedup ? (0.98 + rng.nextDouble() * 0.04) : 1.0;
 
-            for (int i = 0; i < orderedAssets.size(); i++) {
-                MediaAsset asset = orderedAssets.get(i);
-                Path src = storageService.resolveLocalPath(asset.getStoragePath());
+            for (int i = 0; i < clipCount; i++) {
+                Path src;
+                String type;
+                if (drawing != null) {
+                    src = workDir.resolve("illustration_" + i + ".png");
+                    drawing.paint(src, i, clipCount, quality == RenderProfile.PREMIUM ? 1620 : 1080);
+                    type = "IMAGE";
+                } else {
+                    MediaAsset asset = orderedAssets.get(i);
+                    src = storageService.resolveLocalPath(asset.getStoragePath());
+                    type = asset.getMediaType();
+                }
+                int frames = (i+1) * totalFrames / clipCount - i * totalFrames / clipCount;
                 Path outClip = workDir.resolve("clip_" + i + ".mp4");
-                normalizeClip(src, outClip, asset.getMediaType(), secPerClip, brightness, contrast, saturation, zoomFactor, speedFactor);
+                normalizeClip(src, outClip, type, frames, quality, brightness, contrast, saturation, zoomFactor, speedFactor);
                 normalizedClips.add(outClip);
+                progressCallback.accept("RENDERING", 68 + 18 * (i+1) / clipCount);
             }
 
             Path concatList = workDir.resolve("concat.txt");
@@ -134,7 +145,7 @@ public class FfmpegMashupEngine {
             Files.writeString(concatList, concatSb.toString(), StandardCharsets.UTF_8);
 
             Path finalMp4 = workDir.resolve(task.getTaskNo() + ".mp4");
-            assembleFinalVideo(concatList, srtFile, finalMp4, totalDurationSec);
+            assembleFinalVideo(concatList, track, finalMp4, quality, drawing != null);
 
             // 4. 落盘至服务端临时存储目录
             progressCallback.accept("RENDERING", 95);
@@ -144,7 +155,7 @@ public class FfmpegMashupEngine {
 
             return new EngineOutput(
                     stored,
-                    BigDecimal.valueOf(totalDurationSec),
+                    track.seconds(),
                     script.douyinTitle(),
                     script.fullSpokenText(),
                     script.hashtags(),
@@ -163,94 +174,98 @@ public class FfmpegMashupEngine {
         }
     }
 
-    private void normalizeClip(Path src, Path dest, String mediaType, int durationSec,
+    private void normalizeClip(Path src, Path dest, String type, int frames, RenderProfile q,
                                double brightness, double contrast, double saturation, double zoom, double speed) throws Exception {
-        int scaledW = (int) Math.round(1080 * zoom);
-        int scaledH = (int) Math.round(1920 * zoom);
-        String eqFilter = String.format(Locale.US, "eq=brightness=%.3f:contrast=%.3f:saturation=%.3f", brightness, contrast, saturation);
+        boolean photo = "IMAGE".equalsIgnoreCase(type);
+        List<String> cmd = new ArrayList<>(List.of(props.getVideo().getFfmpegBin(), "-y", "-nostdin", "-loglevel", "error"));
+        if (photo) cmd.addAll(List.of("-loop", "1", "-framerate", String.valueOf(q.fps)));
+        else cmd.addAll(List.of("-stream_loop", "-1"));
+        cmd.addAll(List.of("-i", src.toAbsolutePath().toString()));
         String vf;
-        List<String> cmd = new ArrayList<>();
-        cmd.add(props.getVideo().getFfmpegBin());
-        cmd.add("-y");
-
-        if ("IMAGE".equalsIgnoreCase(mediaType)) {
-            // 静态别墅效果图：单帧输入直接交给 zoompan 展开为 durationSec*30 帧（严禁叠加 -loop 1 避免帧数平方爆炸）
-            cmd.add("-i");
-            cmd.add(src.toAbsolutePath().toString());
-            vf = String.format(Locale.US,
-                    "scale=%d:%d:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0008,1.12)':d=%d:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,%s,format=yuv420p",
-                    scaledW, scaledH, durationSec * 30, eqFilter);
-            cmd.add("-vf");
-            cmd.add(vf);
-            cmd.add("-t");
-            cmd.add(String.valueOf(durationSec));
+        if (photo) {
+            // 静态图板完整入画，不能裁掉图框、尺寸或图签。
+            vf = "scale=" + q.width + ":" + q.height + ":force_original_aspect_ratio=decrease:flags=lanczos,pad="
+                    + q.width + ":" + q.height + ":(ow-iw)/2:(oh-ih)/2:color=0xf9f8f3";
         } else {
-            cmd.add("-stream_loop");
-            cmd.add("-1");
-            cmd.add("-i");
-            cmd.add(src.toAbsolutePath().toString());
-            cmd.add("-t");
-            cmd.add(String.valueOf(durationSec));
-            vf = String.format(Locale.US,
-                    "setpts=%.3f*PTS,scale=%d:%d:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,%s,format=yuv420p",
-                    1.0 / speed, scaledW, scaledH, eqFilter);
-            cmd.add("-vf");
-            cmd.add(vf);
+            vf = "setpts=" + (1.0 / speed) + "*PTS,scale=" + (int)Math.ceil(q.width*zoom) + ":" + (int)Math.ceil(q.height*zoom)
+                    + ":force_original_aspect_ratio=increase,crop=" + q.width + ":" + q.height + ",fps=" + q.fps;
         }
-        cmd.add("-an");
-        cmd.add("-c:v");
-        cmd.add("libx264");
-        cmd.add("-preset");
-        cmd.add("veryfast");
-        cmd.add("-crf");
-        cmd.add("23");
-        cmd.add(dest.toAbsolutePath().toString());
+        vf += String.format(Locale.US, ",eq=brightness=%.3f:contrast=%.3f:saturation=%.3f,setsar=1,format=yuv420p", brightness, contrast, saturation);
+        cmd.addAll(List.of("-vf", vf, "-frames:v", String.valueOf(frames), "-an", "-c:v", "libx264", "-preset", "veryfast",
+                "-threads", "3", "-crf", String.valueOf(q.crf - 3), dest.toAbsolutePath().toString()));
         runProcess(cmd, 180);
     }
 
-    private void assembleFinalVideo(Path concatList, Path srtFile, Path finalMp4, int durationSec) throws Exception {
+    String referenceImage(MediaAsset asset, Path work) throws Exception {
+        Path image = work.resolve("reference.jpg");
+        runProcess(List.of(props.getVideo().getFfmpegBin(),"-loglevel","error","-y","-i",
+                storageService.resolveLocalPath(asset.getStoragePath()).toString(),"-frames:v","1",
+                "-vf","scale=1280:1280:force_original_aspect_ratio=decrease",image.toString()),30);
+        return "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(Files.readAllBytes(image));
+    }
+
+    // 外部模型负责建筑画面与旁白。每段只保留一张静态图板，避免模型偷偷加入镜头运动。
+    VideoNarration.Track assembleAiSheets(Path work, List<ScriptJsonParser.Segment> parts,
+                                         RenderProfile quality, String voice, Path output) throws Exception {
+        List<String> lines = new ArrayList<>();
+        for (int i=0; i<parts.size(); i++) {
+            Path clip = work.resolve("input-"+i+".mp4");
+            Path wave = work.resolve("voice-"+i+".wav");
+            String line = parts.get(i).text().replaceAll("[{}<>]", "").replaceAll("[\\p{Cntrl}\\\\]", " ").strip();
+            lines.add(line);
+            // 当前模型没有返回音轨或返回静音时，才补录本段。
+            try {
+                runProcess(List.of(props.getVideo().getFfmpegBin(), "-loglevel", "error", "-y", "-i", clip.toString(),
+                        "-map", "0:a:0", "-t", "5", "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le", wave.toString()), 30);
+            } catch (BusinessException e) {
+                Files.deleteIfExists(wave);
+            }
+            if (!Files.exists(wave) || !VideoNarration.audible(wave)) {
+                Path local = Files.createDirectory(work.resolve("speech-"+i));
+                var fallback = VideoNarration.synthesize(local, List.of(parts.get(i)), voice);
+                Files.copy(fallback.audio(),wave,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        var track = VideoNarration.combine(work,lines);
+        List<String> concat = new ArrayList<>();
+        long previous = 0;
+        for(int i=0;i<parts.size();i++) {
+            Path image = work.resolve("sheet-"+i+".png");
+            runProcess(List.of(props.getVideo().getFfmpegBin(), "-loglevel", "error", "-y", "-ss", "1", "-i",
+                    work.resolve("input-"+i+".mp4").toString(), "-frames:v", "1", image.toString()),30);
+            long until = (track.ends().get(i)*quality.fps+999)/1000;
+            String filename = "plate-"+i+".mp4";
+            normalizeClip(image,work.resolve(filename),"IMAGE",(int)(until-previous),quality,0,1,1,1,1);
+            previous = until;
+            concat.add("file '"+filename+"'");
+        }
+        Path list = Files.write(work.resolve("plates.txt"),concat);
+        assembleFinalVideo(list,track,output,quality,false);
+        return track;
+    }
+
+    private void assembleFinalVideo(Path source, VideoNarration.Track track, Path finalMp4, RenderProfile q, boolean illustrated) throws Exception {
+        Path srtFile = track.subtitles();
         String escapedSrt = srtFile.toAbsolutePath().toString()
                 .replace("\\", "/")
                 .replace(":", "\\:")
                 .replace("'", "\\'");
-        // 字幕定位避开抖音底部标题区（MarginV=68）与右侧点赞区
+        // 中文硬字幕。设计图板使用固定的深色字幕栏。
         String subtitleFilter = "subtitles='" + escapedSrt + "':force_style='FontName=Noto Sans CJK SC,FontSize=15,PrimaryColour=&H0000D7FF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=68'";
 
-        List<String> cmd = List.of(
-                props.getVideo().getFfmpegBin(), "-y",
-                "-f", "concat", "-safe", "0", "-i", concatList.toAbsolutePath().toString(),
-                "-f", "lavfi", "-t", String.valueOf(durationSec), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                "-vf", subtitleFilter,
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-shortest",
+        if (illustrated) subtitleFilter = "subtitles='" + escapedSrt + "':force_style='FontName=Noto Sans CJK SC,FontSize=10,PrimaryColour=&H00FFFFFF,Outline=0,Shadow=0,Alignment=2,MarginL=15,MarginR=15,MarginV=39'";
+        List<String> cmd = new ArrayList<>(List.of(props.getVideo().getFfmpegBin(), "-y", "-nostdin", "-loglevel", "error"));
+        cmd.addAll(List.of("-f", "concat", "-safe", "0"));
+        cmd.addAll(List.of("-i", source.toAbsolutePath().toString(), "-i", track.audio().toString(),
+                "-vf", subtitleFilter, "-map", "0:v:0", "-map", "1:a:0",
+                "-t", track.seconds().toPlainString(), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100",
                 "-map_metadata", "-1",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", q == RenderProfile.PREMIUM ? "fast" : "veryfast", "-threads", "3", "-crf", String.valueOf(q.crf), "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "128k",
                 "-movflags", "+faststart",
                 finalMp4.toAbsolutePath().toString()
-        );
+        ));
         runProcess(cmd, 240);
-    }
-
-    private void writeSrt(Path srtFile, List<ScriptJsonParser.Segment> segments) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        int curSec = 0;
-        for (int i = 0; i < segments.size(); i++) {
-            ScriptJsonParser.Segment seg = segments.get(i);
-            int endSec = curSec + seg.durationSec();
-            sb.append(i + 1).append('\n')
-                    .append(formatSrtTime(curSec)).append(" --> ").append(formatSrtTime(endSec)).append('\n')
-                    .append(seg.text()).append("\n\n");
-            curSec = endSec;
-        }
-        Files.writeString(srtFile, sb.toString(), StandardCharsets.UTF_8);
-    }
-
-    private String formatSrtTime(int totalSec) {
-        int h = totalSec / 3600;
-        int m = (totalSec % 3600) / 60;
-        int s = totalSec % 60;
-        return String.format("%02d:%02d:%02d,000", h, m, s);
     }
 
     private void runProcess(List<String> cmd, int timeoutSec) throws Exception {
@@ -258,13 +273,22 @@ public class FfmpegMashupEngine {
         pb.redirectErrorStream(true);
         Process p = pb.start();
         StringBuilder out = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (out.length() < 4000) out.append(line).append('\n');
+        Thread reader = Thread.startVirtualThread(() -> {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (out.length() < 4000) out.append(line).append('\n');
+                }
             }
+            catch (IOException ignored) { /* process stream closed */ }
+        });
+        boolean finished;
+        try {
+            finished = p.waitFor(timeoutSec, TimeUnit.SECONDS);
+        } finally {
+            if (p.isAlive()) p.destroyForcibly();
+            reader.join();
         }
-        boolean finished = p.waitFor(timeoutSec, TimeUnit.SECONDS);
         if (!finished) {
             p.destroyForcibly();
             throw new BusinessException("FFmpeg 渲染超时（>" + timeoutSec + "s）");

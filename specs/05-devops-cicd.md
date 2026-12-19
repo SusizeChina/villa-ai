@@ -24,6 +24,13 @@
 
 ---
 
+### 中国本地开发与美国部署
+
+- 中国本地运行 `docker compose build backend nginx`。默认 `UBUNTU_MIRROR=auto`，在构建容器中比较 Ubuntu 官方、阿里云和中科大 HTTPS 源，失败时换源。BuildKit 复用索引和安装包缓存。Maven、npm 默认使用国内镜像。
+- 美国服务器优先拉取 CI 产物。配置可访问的 `BACKEND_IMAGE` 和 `WEB_IMAGE` 标签，登录镜像仓库后执行 `docker compose pull` 和 `docker compose up -d --no-build`。这条路径不安装 APT、Maven 或 npm 依赖。
+- 美国 x86_64 主机需要从源码构建时，执行 `docker compose --env-file .env --env-file deploy/us-build.env up -d --build`。后一个文件仅覆盖 Ubuntu、Maven、npm 三项构建参数。ARM 主机保留 `UBUNTU_MIRROR=auto`，自动选用 ubuntu-ports。
+- 这些设置不影响 Docker Hub 拉取基础镜像。变更厂商模式要重新构建前端，业务环境变量与密钥留在服务端。
+
 ## 2. `.env` 环境变量规格（严禁把真实 `.env` 提交 Git，只提交 `.env.example`）
 
 后端通过 `env_file: ./.env` 读取业务配置，Spring 保留原有 `APP_*` 环境变量优先级。Compose 单独设置容器网络、数据库连接并清空后端的 MySQL root 密码。修改后使用 `docker compose up -d --no-deps --force-recreate backend` 重新加载。前端公开配置变更需重新构建 nginx。
@@ -32,6 +39,8 @@
 | :--- | :--- | :--- |
 | `APP_ENV` | `prod` / `dev` | 运行环境标识 |
 | `NEXT_PUBLIC_PROVIDER_MODE` | `locked` | 根目录 .env 统一配置，支持 locked、local、custom。锁定时工作台默认选择 Sub2API 首个可用文案模型。 |
+| `VIDEO_RENDER_BASIC_CNY` / `VIDEO_RENDER_STANDARD_CNY` / `VIDEO_RENDER_PREMIUM_CNY` | 0.02 / 0.06 / 0.15 | 仅备用合成，每条渲染费，按档递增 |
+| `UBUNTU_MIRROR` | auto | 构建时在 Ubuntu 官方、阿里云和中科大镜像间测速与切换 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `BACKEND_PORT` | `8089` | 宿主机后端端口，容器内固定 8080 |
 | `WEB_PORT` | `8088` | 宿主机对外 Web 入口端口 |

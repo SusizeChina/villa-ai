@@ -67,6 +67,9 @@ app:
     local-root: ${APP_STORAGE_LOCAL_ROOT:${STORAGE_LOCAL_ROOT:./data/storage}}
     temp-video-retention-hours: ${APP_TEMP_VIDEO_RETENTION_HOURS:${TEMP_VIDEO_RETENTION_HOURS:24}}
   video:
+    render-basic-cny: ${VIDEO_RENDER_BASIC_CNY:0.02}
+    render-standard-cny: ${VIDEO_RENDER_STANDARD_CNY:0.06}
+    render-premium-cny: ${VIDEO_RENDER_PREMIUM_CNY:0.15}
     ffmpeg-max-concurrency: ${APP_VIDEO_FFMPEG_MAX_CONCURRENCY:${VIDEO_FFMPEG_MAX_CONCURRENCY:2}}
     ffmpeg-bin: ${APP_VIDEO_FFMPEG_BIN:${VIDEO_FFMPEG_BIN:ffmpeg}}
     ffprobe-bin: ${APP_VIDEO_FFPROBE_BIN:${VIDEO_FFPROBE_BIN:ffprobe}}

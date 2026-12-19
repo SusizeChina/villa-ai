@@ -60,6 +60,7 @@ public class VideoTaskOrchestrator {
     private final AppProperties props;
     private final ObjectMapper objectMapper;
     private final com.villaai.prompt.PromptTemplateService promptService;
+    private final VideoSettlementService settlement;
 
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final Set<Long> activeTaskIds = ConcurrentHashMap.newKeySet();
@@ -71,6 +72,24 @@ public class VideoTaskOrchestrator {
         this.renderSemaphore = new Semaphore(maxConc);
     }
 
+    public List<RenderProfile.Option> renderProfiles() {
+        return RenderProfile.options(props.getVideo());
+    }
+
+    private List<MediaAsset> resolveAssets(Long userId, List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        if (ids.size() > 12 || ids.stream().anyMatch(Objects::isNull) || new HashSet<>(ids).size() != ids.size()) {
+            throw new BusinessException("请选 1 到 12 个不同的图片或视频");
+        }
+        List<MediaAsset> assets = assetMapper.selectBatchIds(ids);
+        if (assets.size() != ids.size() || assets.stream().anyMatch(a ->
+                (!userId.equals(a.getOwnerUserId()) && !"SHARED".equals(a.getScope()))
+                        || !("IMAGE".equals(a.getMediaType()) || "VIDEO".equals(a.getMediaType())))) {
+            throw new BusinessException("所选素材不可用，请重新选择");
+        }
+        return assets.stream().sorted(Comparator.comparingInt(a -> ids.indexOf(a.getId()))).toList();
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> submitBatch(Long userId, SubmitBatchReq req) {
         int count = Math.max(1, Math.min(5, req.getCount() != null ? req.getCount() : 1));
@@ -78,20 +97,24 @@ public class VideoTaskOrchestrator {
         if (tpl == null || !"PUBLISHED".equals(tpl.getStatus())) {
             throw new BusinessException("所选预置提示词模板不存在或已下架");
         }
-        if (req.getAssetIds() == null || req.getAssetIds().isEmpty()) {
-            throw new BusinessException("请至少选择或上传 1 个素材文件");
+        List<Long> ids = req.getAssetIds() == null ? List.of() : req.getAssetIds();
+        resolveAssets(userId, ids);
+        RenderProfile profile = RenderProfile.parse(req.getComplexity());
+        BigDecimal videoCharge = promptService.planVideo(tpl, req.getLlmModelId(), req.getVideoModelId(),
+                Boolean.TRUE.equals(req.getUseLocal()), profile.shots);
+        boolean external = "AI_VIDEO_API".equals(tpl.getEngineType());
+        BigDecimal fee = external ? BigDecimal.ZERO : renderProfiles().get(profile.ordinal()).feeCny();
+        BigDecimal production = external ? videoCharge : fee;
+        if (req.getQuotedFeeCny() != null && production.compareTo(req.getQuotedFeeCny()) != 0) {
+            throw new BusinessException("生成方案或价格已调整，请刷新后确认费用");
         }
-        promptService.bindForTask(tpl, req.getLlmModelId(), req.getVideoModelId());
-        List<MediaAsset> assets = assetMapper.selectBatchIds(req.getAssetIds());
-        if (assets.isEmpty()) {
-            throw new BusinessException("所选素材无效");
-        }
+        BigDecimal base = tpl.getEstimatedCostCny() != null ? tpl.getEstimatedCostCny() : new BigDecimal("0.12");
+        BigDecimal estPerTask = base.max(BigDecimal.ZERO).add(production);
 
         // 1. 扣减每日防刷上限
         authService.consumeDailyQuota(userId, count);
 
         String batchId = UUID.randomUUID().toString();
-        BigDecimal estPerTask = tpl.getEstimatedCostCny() != null ? tpl.getEstimatedCostCny() : new BigDecimal("0.12");
         List<VideoTask> created = new ArrayList<>();
 
         try {
@@ -104,11 +127,15 @@ public class VideoTaskOrchestrator {
                 task.setUserId(userId);
                 task.setTemplateId(tpl.getId());
                 task.setEngineType(tpl.getEngineType());
-                task.setAssetIdsJson(objectMapper.writeValueAsString(req.getAssetIds()));
+                task.setAssetIdsJson(objectMapper.writeValueAsString(ids));
+                task.setComplexity(profile.name());
+                task.setRenderFeeCny(fee);
                 Map<String, String> varsToSave = new LinkedHashMap<>();
                 if (req.getVariables() != null) {
                     varsToSave.putAll(req.getVariables());
                 }
+                varsToSave.remove("_videoQuote");
+                if (external) varsToSave.put("_videoQuote", videoCharge.toPlainString());
                 varsToSave.put("_llmModelId", tpl.getLlmModelId().toString());
                 varsToSave.remove("_videoModelId");
                 if (tpl.getVideoModelId() != null) varsToSave.put("_videoModelId", tpl.getVideoModelId().toString());
@@ -129,8 +156,8 @@ public class VideoTaskOrchestrator {
                 walletService.freezeForTask(userId, task.getId(), estPerTask);
                 created.add(task);
             }
-            tpl.setUsageCount((tpl.getUsageCount() != null ? tpl.getUsageCount() : 0) + count);
-            templateMapper.updateById(tpl);
+            templateMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PromptTemplate>()
+                    .eq(PromptTemplate::getId, tpl.getId()).setSql("usage_count = usage_count + " + count));
         } catch (Exception e) {
             authService.releaseDailyQuota(userId, count);
             throw e instanceof BusinessException be ? be : new BusinessException("提交生成任务失败：" + e.getMessage());
@@ -148,16 +175,19 @@ public class VideoTaskOrchestrator {
         return res;
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void retryTask(Long taskId, Long userId, boolean isAdmin) {
-        VideoTask task = taskMapper.selectById(taskId);
+        VideoTask task = taskMapper.selectOne(new LambdaQueryWrapper<VideoTask>().eq(VideoTask::getId, taskId).last("FOR UPDATE"));
         if (task == null) throw BusinessException.notFound("任务不存在");
         if (!isAdmin && !task.getUserId().equals(userId)) throw BusinessException.forbidden("无权操作该任务");
         if (!"FAILED".equals(task.getStatus())) throw new BusinessException("仅失败状态的任务允许重试");
 
         PromptTemplate tpl = templateMapper.selectById(task.getTemplateId());
-        BigDecimal est = tpl != null && tpl.getEstimatedCostCny() != null ? tpl.getEstimatedCostCny() : new BigDecimal("0.12");
+        if (tpl == null) throw BusinessException.notFound("模板不存在");
+        BigDecimal est = task.getFrozenCny();
         walletService.freezeForTask(task.getUserId(), task.getId(), est);
 
+        authService.consumeDailyQuota(task.getUserId(), 1);
         task.setStatus("PENDING");
         task.setProgressPct(5);
         task.setStatusMessage("重新排队执行中...");
@@ -210,6 +240,7 @@ public class VideoTaskOrchestrator {
     private void executeTask(Long taskId) {
         long startMs = System.currentTimeMillis();
         boolean acquired = false;
+        boolean ownsTask = false;
         VideoTask task = null;
         try {
             task = taskMapper.selectById(taskId);
@@ -220,14 +251,16 @@ public class VideoTaskOrchestrator {
             if (!"PENDING".equals(task.getStatus())) {
                 return;
             }
+            int claimed = taskMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<VideoTask>()
+                    .eq(VideoTask::getId,taskId).eq(VideoTask::getStatus,"PENDING").set(VideoTask::getStatus,"SCRIPT_GEN"));
+            if (claimed != 1) return;
+            ownsTask = true;
             log.info("Starting video task {} (engine={}, user={})", task.getTaskNo(), task.getEngineType(), task.getUserId());
-            if ("FFMPEG_MASHUP".equalsIgnoreCase(task.getEngineType())) {
-                renderSemaphore.acquire();
-                acquired = true;
-            }
+            renderSemaphore.acquire();
+            acquired = true;
             PromptTemplate tpl = templateMapper.selectById(task.getTemplateId());
             List<Long> assetIds = objectMapper.readValue(task.getAssetIdsJson(), new TypeReference<>() {});
-            List<MediaAsset> assets = assetMapper.selectBatchIds(assetIds);
+            List<MediaAsset> assets = resolveAssets(task.getUserId(), assetIds);
             Map<String, String> vars = objectMapper.readValue(task.getVariablesJson(), new TypeReference<>() {});
 
             FfmpegMashupEngine.EngineOutput out;
@@ -259,29 +292,30 @@ public class VideoTaskOrchestrator {
             task.setTotalBilledCny(out.billedCny());
             task.setDurationMs((int) (System.currentTimeMillis() - startMs));
             task.setCompletedAt(LocalDateTime.now());
-            taskMapper.updateById(task);
+            UserWallet updatedWallet = settlement.complete(task);
+            try {
+                BigDecimal alertLine = settingService.getDecimal("low_balance_alert_cny", new BigDecimal("5.00"));
+                if (updatedWallet.getBalanceCny().compareTo(alertLine) < 0) {
+                    SysUser u = userMapper.selectById(task.getUserId());
+                    if (u != null) smsService.notifyLowBalance(u.getId(), u.getPhone(), updatedWallet.getBalanceCny());
+                }
 
-            // 按实结算钱包（多退少补）并检测低余额预警
-            UserWallet updatedWallet = walletService.settleTask(task.getUserId(), task.getId(), task.getFrozenCny(), out.billedCny());
-            BigDecimal alertLine = settingService.getDecimal("low_balance_alert_cny", new BigDecimal("5.00"));
-            if (updatedWallet.getBalanceCny().compareTo(alertLine) < 0) {
-                SysUser u = userMapper.selectById(task.getUserId());
-                if (u != null) smsService.notifyLowBalance(u.getId(), u.getPhone(), updatedWallet.getBalanceCny());
+                // 检测同批次任务是否全部结束，合并只发 1 条完成短信通知
+                checkAndNotifyBatchDone(task.getBatchId(), task.getUserId(), retentionHours);
+            } catch (Exception notifyError) {
+                log.warn("任务已结算，通知发送失败 taskId={}", taskId, notifyError);
             }
-
-            // 检测同批次任务是否全部结束，合并只发 1 条完成短信通知
-            checkAndNotifyBatchDone(task.getBatchId(), task.getUserId(), retentionHours);
         } catch (Throwable e) {
             log.error("Task {} failed: {}", task != null ? task.getTaskNo() : taskId, e.getMessage(), e);
+            if (!ownsTask) return;
             VideoTask latest = taskMapper.selectById(taskId);
-            if (latest != null) {
+            if (latest != null && !"COMPLETED".equals(latest.getStatus())) {
                 latest.setStatus("FAILED");
                 latest.setProgressPct(0);
                 String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 latest.setStatusMessage(msg.length() > 240 ? msg.substring(0, 240) : msg);
                 latest.setDurationMs((int) (System.currentTimeMillis() - startMs));
-                taskMapper.updateById(latest);
-                walletService.refundTask(latest.getUserId(), latest.getId(), latest.getFrozenCny(), latest.getStatusMessage());
+                settlement.fail(latest);
                 authService.releaseDailyQuota(latest.getUserId(), 1);
             }
         } finally {
@@ -299,7 +333,7 @@ public class VideoTaskOrchestrator {
         t.setProgressPct(pct);
         t.setStatusMessage(switch (status) {
             case "SCRIPT_GEN" -> "正在调用 AI 大模型生成爆款文案与分镜...";
-            case "VOICE_GEN" -> "正在合成拟人配音与字幕时间轴...";
+            case "VOICE_GEN" -> "正在生成中文配音并对齐字幕...";
             case "RENDERING" -> "云端视频渲染与防搬运去重处理中...";
             default -> "处理中...";
         });
@@ -382,6 +416,9 @@ public class VideoTaskOrchestrator {
         m.put("batchId", t.getBatchId());
         m.put("batchIndex", t.getBatchIndex());
         m.put("engineType", t.getEngineType());
+        m.put("complexity", t.getComplexity());
+        m.put("renderFeeCny", t.getRenderFeeCny());
+        m.put("illustrated", "[]".equals(t.getAssetIdsJson()));
         m.put("status", t.getStatus());
         m.put("progressPct", t.getProgressPct());
         m.put("statusMessage", t.getStatusMessage());
@@ -422,6 +459,9 @@ public class VideoTaskOrchestrator {
         private Long llmModelId;
         private Long videoModelId;
         private List<Long> assetIds;
+        private String complexity;
+        private Boolean useLocal;
+        private BigDecimal quotedFeeCny;
         private Map<String, String> variables;
         private Integer count = 3;
         private Boolean dedupEnabled = true;

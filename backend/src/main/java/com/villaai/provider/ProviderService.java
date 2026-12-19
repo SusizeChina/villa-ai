@@ -78,7 +78,9 @@ public class ProviderService {
                         .eq(AiModel::getEnabled, 1)
                         .in(AiModel::getProviderId, readyProviderMap.keySet())
                         .orderByAsc(AiModel::getProviderId, AiModel::getId));
-        return models.stream().map(mod -> {
+        return models.stream().filter(mod -> !"VIDEO_GEN".equals(mod.getCapability()) ||
+                (nvl(mod.getUnitPriceCny()).signum() > 0 && nvl(mod.getDisplayMultiplier()).signum() > 0
+                && ("PER_VIDEO".equals(mod.getBillingUnit()) || "PER_SECOND".equals(mod.getBillingUnit())))).map(mod -> {
             AiProvider p = readyProviderMap.get(mod.getProviderId());
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", mod.getId());
@@ -86,6 +88,9 @@ public class ProviderService {
             item.put("displayName", mod.getDisplayName());
             item.put("capability", mod.getCapability());
             item.put("billingUnit", mod.getBillingUnit());
+            if ("VIDEO_GEN".equals(mod.getCapability())) {
+                item.put("clipBilledCny", com.villaai.billing.CostCalculator.calculateVideoApiCost(mod, BigDecimal.valueOf(5)).billedCny());
+            }
             item.put("providerName", p != null ? p.getDisplayName() : "");
             item.put("providerCode", p != null ? p.getProviderCode() : "");
             return item;

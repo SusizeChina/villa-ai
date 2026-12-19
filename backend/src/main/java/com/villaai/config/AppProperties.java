@@ -39,6 +39,9 @@ public class AppProperties {
 
     @Data
     public static class Video {
+        private java.math.BigDecimal renderBasicCny = new java.math.BigDecimal("0.02");
+        private java.math.BigDecimal renderStandardCny = new java.math.BigDecimal("0.06");
+        private java.math.BigDecimal renderPremiumCny = new java.math.BigDecimal("0.15");
         private int ffmpegMaxConcurrency = 2;
         private String ffmpegBin = "ffmpeg";
         private String ffprobeBin = "ffprobe";

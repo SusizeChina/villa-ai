@@ -67,6 +67,12 @@ public class StudioController {
         return ApiResponse.ok(promptService.listPublishedForUser());
     }
 
+    @GetMapping("/render-profiles")
+    @PreAuthorize("hasAuthority('studio:use')")
+    public ApiResponse<List<RenderProfile.Option>> renderProfiles() {
+        return ApiResponse.ok(orchestrator.renderProfiles());
+    }
+
     @GetMapping("/models")
     @PreAuthorize("hasAuthority('studio:use')")
     public ApiResponse<List<Map<String, Object>>> listAvailableModels() {

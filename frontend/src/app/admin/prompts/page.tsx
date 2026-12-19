@@ -19,7 +19,7 @@ export default function AdminPromptsPage() {
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [engineType, setEngineType] = useState<"FFMPEG_MASHUP" | "AI_VIDEO_API">("FFMPEG_MASHUP");
+  const [engineType, setEngineType] = useState<"FFMPEG_MASHUP" | "AI_VIDEO_API">("AI_VIDEO_API");
   const [textChoice, setLlmModelId] = useState("");
   const [videoChoice, setVideoModelId] = useState("");
   const [ttsVoiceCode, setTtsVoiceCode] = useState("zh-CN-YunxiNeural");
@@ -37,7 +37,7 @@ export default function AdminPromptsPage() {
 
   const llmModelId = (llmModels.find(m => m.id === textChoice) ?? llmModels[0])?.id || "";
   const videoModelId = (videoModels.find(m => m.id === videoChoice) ?? videoModels[0])?.id || "";
-  const missingModel = !llmModelId || (engineType === "AI_VIDEO_API" && !videoModelId);
+  const missingModel = !llmModelId;
 
   async function loadAll(keepId?: string) {
     const [pList, provList] = await Promise.all([api.listAdminPrompts(), api.listStudioModels()]);
@@ -83,7 +83,7 @@ export default function AdminPromptsPage() {
     setSelected(null);
     setName("新建乡村别墅爆款模板");
     setDescription("输入地区与造价，一键生成高转化抖音竖屏视频");
-    setEngineType("FFMPEG_MASHUP");
+    setEngineType("AI_VIDEO_API");
     setLlmModelId(llmModels[0]?.id || "");
     setVideoModelId("");
     setSystemPrompt(
@@ -196,7 +196,7 @@ export default function AdminPromptsPage() {
                     </Badge>
                   </div>
                   <div className="mt-1.5 text-xs text-slate-500">
-                    {item.engineType === "AI_VIDEO_API" ? "AI 图生视频 API" : "服务端智能混剪+去重"}
+                    {item.engineType === "AI_VIDEO_API" ? "AI 优先 · 合成备用" : "服务端智能混剪+去重"}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[11px]">
                     <span className="text-slate-400">累计调用 {item.usageCount} 次</span>
@@ -292,13 +292,13 @@ export default function AdminPromptsPage() {
                   className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800"
                 >
                   <option value="FFMPEG_MASHUP">引擎 A · 服务端智能混剪 + 去重</option>
-                  <option value="AI_VIDEO_API">引擎 B · 直调 AI 视频大模型 API</option>
+                  <option value="AI_VIDEO_API">引擎 B · AI 优先，合成备用</option>
                 </select>
               </div>
 
               <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <label className="text-[11px] font-medium text-slate-500">
-                  {engineType === "AI_VIDEO_API" ? "绑定视频大模型 (Seedance / 万相)" : "配音音色 (TTS)"}
+                  {engineType === "AI_VIDEO_API" ? "绑定视频模型" : "备用中文配音语速"}
                 </label>
                 {engineType === "AI_VIDEO_API" ? (
                   <select
@@ -306,7 +306,7 @@ export default function AdminPromptsPage() {
                     onChange={(e) => setVideoModelId(e.target.value)}
                     className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800"
                   >
-                    {!videoModels.length && <option value="">暂无可用视频模型</option>}
+                    {!videoModels.length && <option value="">暂无可用模型，使用合成</option>}
                     {videoModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName} ({m.modelCode})
@@ -314,11 +314,11 @@ export default function AdminPromptsPage() {
                     ))}
                   </select>
                 ) : (
-                  <Input
-                    value={ttsVoiceCode}
-                    onChange={(e) => setTtsVoiceCode(e.target.value)}
-                    className="h-9 bg-white font-mono text-xs"
-                  />
+                  <select value={ttsVoiceCode === "zh-CN-slow" ? "zh-CN-slow" : "zh-CN-default"}
+                    onChange={e => setTtsVoiceCode(e.target.value)} className="h-9 w-full rounded-lg border bg-white px-2 text-xs">
+                    <option value="zh-CN-default">普通话 · 标准</option>
+                    <option value="zh-CN-slow">普通话 · 舒缓</option>
+                  </select>
                 )}
               </div>
             </div>
@@ -352,6 +352,7 @@ export default function AdminPromptsPage() {
                   字数：{systemPrompt.length} 字符
                 </span>
               </div>
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">全局规则 · 建筑设计图纸，静态切换，无动画或运镜。成片必须有普通话旁白与中文字幕。AI 优先生成配音，音轨缺失或静音时补录。</p>
               <textarea
                 rows={11}
                 value={systemPrompt}

@@ -113,7 +113,7 @@ class StorageAndCleanupTest {
 
         VideoTaskOrchestrator orchestrator = new VideoTaskOrchestrator(
                 taskMapper, assetMapper, templateMapper, userMapper, authService, walletService,
-                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class));
+                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class), mock(com.villaai.video.VideoSettlementService.class));
         orchestrator.init();
 
         Map<String, Object> report = orchestrator.executeCleanupNow();
@@ -147,7 +147,7 @@ class StorageAndCleanupTest {
 
         VideoTaskOrchestrator orchestrator = new VideoTaskOrchestrator(
                 taskMapper, assetMapper, templateMapper, userMapper, authService, walletService,
-                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class));
+                ffmpegEngine, videoApiEngine, storage, settingService, smsService, redis, props, new ObjectMapper(), org.mockito.Mockito.mock(com.villaai.prompt.PromptTemplateService.class), mock(com.villaai.video.VideoSettlementService.class));
         orchestrator.init();
 
         int recovered = orchestrator.pollPendingTasks();

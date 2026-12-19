@@ -46,7 +46,7 @@ public final class ScriptJsonParser {
             JsonNode root = mapper.readTree(cleaned);
             String title = sanitize(root.path("douyin_title").asText(defaultTitle(vars)));
             String videoPrompt = root.path("video_prompt").asText(
-                    "Cinematic drone aerial push-in shot of a modern Chinese rural two-story villa, white walls and dark tiles, sunny courtyard, 4K photorealistic architecture");
+                    ArchitecturalStyle.RULE);
             List<String> tags = new ArrayList<>();
             if (root.path("hashtags").isArray()) {
                 for (JsonNode n : root.path("hashtags")) {
@@ -77,7 +77,7 @@ public final class ScriptJsonParser {
             return new ParsedScript(
                     fallbackTitle,
                     List.of("#农村自建房", "#乡村别墅", "#新中式别墅"),
-                    "Cinematic aerial drone shot moving toward a rural Chinese villa, sunny daylight, realistic architecture, 4K",
+                    ArchitecturalStyle.RULE,
                     List.of(new Segment(body, 6))
             );
         }

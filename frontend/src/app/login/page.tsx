@@ -53,7 +53,7 @@ export default function LoginPage() {
     if (next === "ADMIN") {
       setAuthMode("PASSWORD");
       setUsername("admin");
-      setPassword("Admin@123456");
+      setPassword("");
     } else {
       setUsername("13800136210");
       setPassword("User@123456");
@@ -252,6 +252,7 @@ export default function LoginPage() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700">登录密码</label>
                   <Input
+                    key={roleTab}
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

@@ -59,7 +59,7 @@ paths:
       summary: 获取阿里云验证码 2.0 前端初始化公共参数（prefix、sceneId、provider 模式，便于静态前端与 App 免重打包）
       responses:
         '200':
-          description: 返回 { provider: "aliyun"|"mock", prefix, sceneId }
+          description: '返回 { provider: "aliyun"|"mock", prefix, sceneId }'
 
   /auth/sms/send:
     post:
@@ -79,7 +79,7 @@ paths:
                   description: "阿里云验证码 2.0 前端 captchaVerifyCallback 返回的原始验证参数串"
       responses:
         '200':
-          description: 返回 { captchaResult: true, bizResult: true, cooldownSec: 60 }（严格适配阿里云 2.0 前端弹窗回调规范）
+          description: '返回 { captchaResult: true, bizResult: true, cooldownSec: 60 }（严格适配阿里云 2.0 前端弹窗回调规范）'
 
   /auth/login-sms:
     post:
@@ -197,6 +197,14 @@ paths:
         '200':
           description: 模板卡片列表（含变量、引擎、单价、有效 llmModelId、videoModelId 和 modelLabel）
 
+  /studio/render-profiles:
+    get:
+      tags: [Studio]
+      summary: 获取生成复杂度、画面尺寸、图板数量和单条备用合成价格
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 返回 code、label、width、fps、shots、sheets 和 feeCny。AI 价格为视频模型 clipBilledCny 乘 shots。
   /studio/tasks:
     post:
       tags: [Studio]
@@ -208,12 +216,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [templateId, assetIds, count]
+              required: [templateId, count]
               properties:
                 templateId: { type: integer, format: int64 }
+                complexity: { type: string, enum: [BASIC, STANDARD, PREMIUM], default: STANDARD }
+                useLocal: { type: boolean, default: false, description: 选择备用合成 }
+                quotedFeeCny: { type: number, minimum: 0, description: 单条视频费用或合成费，不含文案 }
+                llmModelId: { type: integer, format: int64 }
+                videoModelId: { type: integer, format: int64 }
                 assetIds:
                   type: array
-                  minItems: 1
+                  description: 缺省或空数组表示无素材生成
+                  minItems: 0
                   maxItems: 12
                   items: { type: integer, format: int64 }
                 variables:

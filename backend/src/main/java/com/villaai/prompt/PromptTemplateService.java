@@ -69,6 +69,22 @@ public class PromptTemplateService {
         choices().bind(t, text, video, true);
     }
 
+    /** 仅修改本次任务使用的模板副本。用户明确选择合成时不发起视频模型请求。 */
+    public BigDecimal planVideo(PromptTemplate t, Long text, Long video, boolean local, int clips) {
+        Choices options = choices();
+        options.bind(t, text, local ? null : video, false);
+        if (t.getLlmModelId() == null) throw new BusinessException("暂无可用文案模型");
+        if (local || t.getVideoModelId() == null) {
+            t.setVideoModelId(null);
+            t.setEngineType("FFMPEG_MASHUP");
+            return BigDecimal.ZERO;
+        }
+        BigDecimal perClip = options.models().stream().filter(m -> t.getVideoModelId().equals(m.get("id")))
+                .map(m -> (BigDecimal) m.get("clipBilledCny")).findFirst().orElseThrow();
+        if (perClip.signum() < 0) throw new BusinessException("视频模型价格异常");
+        return perClip.multiply(BigDecimal.valueOf(clips));
+    }
+
     public List<PromptTemplate> listAllForAdmin() {
         var list = templateMapper.selectList(new LambdaQueryWrapper<PromptTemplate>()
                 .orderByDesc(PromptTemplate::getUsageCount, PromptTemplate::getUpdatedAt).orderByAsc(PromptTemplate::getId));
@@ -95,7 +111,7 @@ public class PromptTemplateService {
             available.bind(t, null, null, false);
             m.put("llmModelId", t.getLlmModelId());
             m.put("videoModelId", t.getVideoModelId());
-            m.put("modelLabel", available.label("AI_VIDEO_API".equals(t.getEngineType()) ? t.getVideoModelId() : t.getLlmModelId()));
+            m.put("modelLabel", available.label(t.getVideoModelId() != null ? t.getVideoModelId() : t.getLlmModelId()));
             m.put("estimatedCostCny", t.getEstimatedCostCny());
             m.put("usageCount", t.getUsageCount());
             try {
@@ -133,7 +149,8 @@ public class PromptTemplateService {
         if (req.getName() != null) t.setName(req.getName().trim());
         if (req.getDescription() != null) t.setDescription(req.getDescription().trim());
         if (req.getEngineType() != null) t.setEngineType(req.getEngineType());
-        bindForTask(t, req.getLlmModelId(), req.getVideoModelId());
+        choices().bind(t, req.getLlmModelId(), req.getVideoModelId(), false);
+        if (t.getLlmModelId() == null) throw new BusinessException("暂无可用文案模型");
         if (req.getTtsVoiceCode() != null) t.setTtsVoiceCode(req.getTtsVoiceCode());
         if (req.getSystemPrompt() != null) t.setSystemPrompt(req.getSystemPrompt());
         if (req.getEstimatedCostCny() != null) t.setEstimatedCostCny(req.getEstimatedCostCny());
@@ -177,7 +194,7 @@ public class PromptTemplateService {
         AiProvider provider = providerMapper.selectById(model.getProviderId());
         if (provider == null) throw new BusinessException("关联 API 厂商不存在");
 
-        String rendered = renderPrompt(tpl.getSystemPrompt(), variables);
+        String rendered = com.villaai.video.ArchitecturalStyle.script(renderPrompt(tpl.getSystemPrompt(), variables));
         LlmResponse resp = llmGateway.chat(provider, model, rendered,
                 "请严格按以上要求输出 1 套乡村别墅抖音短视频 JSON 脚本，不要包含多余解释。");
         UsageLedger ledger = billingService.recordLlmUsage(0L, operatorId, provider, model, "SCRIPT_LLM", resp);

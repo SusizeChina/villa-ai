@@ -36,7 +36,7 @@ import java.util.function.BiConsumer;
 
 /**
  * 引擎 B (AI_VIDEO_API)：
- * LLM 生成电影级运镜提示词与抖音文案 → 异步提交视频大模型 API（支持火山豆包 Seedance、
+ * LLM 生成建筑方案图纸提示词与抖音文案 → 异步提交视频大模型 API（支持火山豆包 Seedance、
  * 阿里云通义万相 Wanx、OpenAI Sora / Sub2API 兼容视频端点）→ 虚拟线程轮询 → 拉回服务端临时存储。
  */
 @Slf4j
@@ -52,6 +52,7 @@ public class AiVideoApiEngine {
     private final AesGcmCrypto crypto;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final FfmpegMashupEngine compositor;
 
     public FfmpegMashupEngine.EngineOutput execute(VideoTask task, PromptTemplate tpl, List<MediaAsset> assets,
                                                    Map<String, String> variables, BiConsumer<String, Integer> progressCallback) {
@@ -67,117 +68,129 @@ public class AiVideoApiEngine {
         }
         AiModel llmModel = effectiveLlmModelId != null ? modelMapper.selectById(effectiveLlmModelId) : null;
         AiModel videoModel = effectiveVideoModelId != null ? modelMapper.selectById(effectiveVideoModelId) : null;
-        if (videoModel == null) throw new BusinessException("该 AI 图生视频模板未绑定视频生成模型");
+        if (videoModel == null || !Integer.valueOf(1).equals(videoModel.getEnabled())) throw new BusinessException("该 AI 图生视频模板未绑定视频生成模型");
         AiProvider videoProvider = providerMapper.selectById(videoModel.getProviderId());
-        if (videoProvider == null || videoProvider.getApiKeyEncrypted() == null || videoProvider.getApiKeyEncrypted().isBlank()) {
+        if (videoProvider == null || !Integer.valueOf(1).equals(videoProvider.getEnabled()) || videoProvider.getApiKeyEncrypted() == null || videoProvider.getApiKeyEncrypted().isBlank()) {
             throw new BusinessException("视频模型所属厂商 [" + (videoProvider != null ? videoProvider.getDisplayName() : "") + "] 尚未配置 API Key");
         }
 
-        // 1. 先调用文本 LLM 润色视频运镜提示词 + 生成配套抖音标题文案
+        RenderProfile quality = RenderProfile.parse(task.getComplexity());
+        BigDecimal clipSeconds = BigDecimal.valueOf(5);
+        BigDecimal price = com.villaai.billing.CostCalculator.calculateVideoApiCost(videoModel, clipSeconds).billedCny();
+        if (variables.containsKey("_videoQuote") && price.multiply(BigDecimal.valueOf(quality.shots))
+                .compareTo(new BigDecimal(variables.get("_videoQuote"))) != 0) {
+            throw new BusinessException("视频模型价格已变动，请重新提交");
+        }
+        if (llmModel == null || !"TEXT_LLM".equals(llmModel.getCapability()) || !"VIDEO_GEN".equals(videoModel.getCapability()))
+            throw new BusinessException("所选模型能力不匹配");
+        AiProvider llmProvider = providerMapper.selectById(llmModel.getProviderId());
+        if (llmProvider == null) throw new BusinessException("文案厂商不可用");
         progressCallback.accept("SCRIPT_GEN", 18);
-        int promptTokens = 0;
-        int compTokens = 0;
-        BigDecimal totalCost = BigDecimal.ZERO;
-        BigDecimal totalBilled = BigDecimal.ZERO;
-        ScriptJsonParser.ParsedScript script;
-
-        if (llmModel != null) {
-            AiProvider llmProvider = providerMapper.selectById(llmModel.getProviderId());
-            if (llmProvider != null && llmProvider.getApiKeyEncrypted() != null && !llmProvider.getApiKeyEncrypted().isBlank()) {
-                String rendered = PromptTemplateService.renderPrompt(tpl.getSystemPrompt(), variables);
-                LlmResponse llmResp = llmGateway.chat(llmProvider, llmModel, rendered,
-                        "请输出包含 video_prompt、douyin_title、hashtags、segments 的严格 JSON。");
-                UsageLedger llmLedger = billingService.recordLlmUsage(
-                        task.getId(), task.getUserId(), llmProvider, llmModel, "PROMPT_REFINE", llmResp);
-                promptTokens = llmResp.promptTokens();
-                compTokens = llmResp.completionTokens();
-                totalCost = totalCost.add(llmLedger.getCostCny());
-                totalBilled = totalBilled.add(llmLedger.getBilledCny());
-                script = ScriptJsonParser.parse(objectMapper, llmResp.content(), variables);
-            } else {
-                script = ScriptJsonParser.parse(objectMapper, "", variables);
-            }
-        } else {
-            script = ScriptJsonParser.parse(objectMapper, "", variables);
+        String rendered = ArchitecturalStyle.script(PromptTemplateService.renderPrompt(tpl.getSystemPrompt(), variables));
+        LlmResponse llmResp = llmGateway.chat(llmProvider, llmModel, rendered,
+                ArchitecturalStyle.storyboard(quality.shots) + " 本批第" + task.getBatchIndex() + "条，请变换切入角度。");
+        UsageLedger llmLedger = billingService.recordLlmUsage(task.getId(),task.getUserId(),llmProvider,llmModel,"PROMPT_REFINE",llmResp);
+        var script = ScriptJsonParser.parse(objectMapper, llmResp.content(), variables);
+        if (script.segments().size() != quality.shots || script.segments().stream().anyMatch(part ->
+                part.text().length() > 26 || !part.text().matches(".*[一-龥].*"))) {
+            throw new BusinessException("文案模型返回的分段或字数不符合配音要求，未调用视频模型");
         }
+        BigDecimal totalCost = llmLedger.getCostCny(), totalBilled = llmLedger.getBilledCny();
 
-        // 读取首张静态别墅效果图（转为 Data URI 以供 I2V 接口消费）
-        String firstImageDataUri = null;
-        for (MediaAsset a : assets) {
-            if ("IMAGE".equalsIgnoreCase(a.getMediaType())) {
-                try {
-                    Path p = storageService.resolveLocalPath(a.getStoragePath());
-                    byte[] bytes = Files.readAllBytes(p);
-                    firstImageDataUri = "data:" + a.getMimeType() + ";base64," + Base64.getEncoder().encodeToString(bytes);
-                    break;
-                } catch (Exception ignored) {}
-            }
-        }
-
-        // 2. 提交外部视频大模型异步任务
-        progressCallback.accept("RENDERING", 35);
-        long videoStart = System.currentTimeMillis();
         String apiKey = crypto.decrypt(videoProvider.getApiKeyEncrypted());
+        Path work = null;
+        try {
+            work = storageService.createWorkDir(task.getTaskNo());
+            Map<Long,String> references = new HashMap<>();
+            for (int i=0; i<quality.shots; i++) {
+                String reference = null;
+                if (!assets.isEmpty()) {
+                    MediaAsset asset = assets.get(i % assets.size());
+                    if (!references.containsKey(asset.getId())) references.put(asset.getId(), compositor.referenceImage(asset,work));
+                    reference = references.get(asset.getId());
+                }
+                final int index = i;
+                BiConsumer<String,Integer> progress = (st,n) -> progressCallback.accept(st, 26+(index*60+n*60/100)/quality.shots);
+                progress.accept("RENDERING",0);
+                String visual = ArchitecturalStyle.nativePrompt(tpl.getName()+"。"+script.videoPrompt(), i, script.segments().get(i).text());
+                long start = System.currentTimeMillis();
+                String url = generateClip(task,videoProvider,videoModel,apiKey,visual,reference,progress,quality);
+                UsageLedger ledger = billingService.recordVideoApiUsage(task.getId(), task.getUserId(),videoProvider,
+                        videoModel,clipSeconds,(int)(System.currentTimeMillis()-start));
+                totalCost = totalCost.add(ledger.getCostCny());
+                totalBilled = totalBilled.add(ledger.getBilledCny());
+                URI download = URI.create(url);
+                if (!Set.of("https", "http").contains(download.getScheme())) throw new BusinessException("视频下载地址无效");
+                var conn = download.toURL().openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(90000);
+                try (InputStream in = conn.getInputStream()) {
+                    Files.copy(in, work.resolve("input-"+i+".mp4"));
+                }
+            }
+            progressCallback.accept("VOICE_GEN", 90);
+            Path result = work.resolve("narrated.mp4");
+            var track = compositor.assembleAiSheets(work,script.segments(),quality,tpl.getTtsVoiceCode(),result);
+            String day = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+            var stored = storageService.storeFile("temp/"+day+"/"+task.getTaskNo()+".mp4",result);
+            return new FfmpegMashupEngine.EngineOutput(stored,track.seconds(),script.douyinTitle(),script.fullSpokenText(),
+                    script.hashtags(),llmResp.promptTokens(),llmResp.completionTokens(),totalCost,totalBilled);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("AI 图纸、字幕或配音生成失败，请检查模型和服务器配置");
+        } finally {
+            storageService.deleteWorkDir(work);
+        }
+    }
+
+    private String generateClip(VideoTask task, AiProvider videoProvider, AiModel videoModel, String apiKey,
+                                String visualPrompt, String firstImageDataUri, BiConsumer<String,Integer> progressCallback,
+                                RenderProfile quality) {
         String baseUrl = videoProvider.getBaseUrl().replaceAll("/+$", "");
         String providerCode = videoProvider.getProviderCode().toLowerCase();
-
         String externalJobId;
         String videoDownloadUrl;
         if (providerCode.contains("doubao") || "VOLC_SEEDANCE".equalsIgnoreCase(videoProvider.getProtocol())) {
-            externalJobId = submitVolcSeedance(baseUrl, apiKey, videoModel.getModelCode(), script.videoPrompt(), firstImageDataUri);
+            externalJobId = submitVolcSeedance(baseUrl, apiKey, videoModel.getModelCode(), visualPrompt, firstImageDataUri, quality);
             saveExternalJobId(task, externalJobId);
             videoDownloadUrl = pollVolcSeedance(baseUrl, apiKey, externalJobId, progressCallback);
         } else if (providerCode.contains("qwen") || "ALI_WANX".equalsIgnoreCase(videoProvider.getProtocol())) {
-            externalJobId = submitAliWanx(apiKey, videoModel.getModelCode(), script.videoPrompt(), firstImageDataUri);
+            externalJobId = submitAliWanx(apiKey, videoModel.getModelCode(), visualPrompt, firstImageDataUri, quality);
             saveExternalJobId(task, externalJobId);
             videoDownloadUrl = pollAliWanx(apiKey, externalJobId, progressCallback);
         } else {
-            externalJobId = submitOpenAiVideoCompat(baseUrl, apiKey, videoModel.getModelCode(), script.videoPrompt(), firstImageDataUri);
+            externalJobId = submitOpenAiVideoCompat(baseUrl, apiKey, videoModel.getModelCode(), visualPrompt, firstImageDataUri, quality);
             saveExternalJobId(task, externalJobId);
             videoDownloadUrl = pollOpenAiVideoCompat(baseUrl, apiKey, externalJobId, progressCallback);
         }
 
-        // 3. 拉取成片落盘到本地临时存储
-        progressCallback.accept("RENDERING", 92);
-        String day = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
-        String relOut = "temp/" + day + "/" + task.getTaskNo() + ".mp4";
-        StorageService.StoredFile stored;
-        try (InputStream in = URI.create(videoDownloadUrl).toURL().openStream()) {
-            stored = storageService.store(relOut, in);
-        } catch (Exception e) {
-            throw new BusinessException("拉取 AI 视频成片失败：" + e.getMessage());
-        }
-
-        int videoLatency = (int) (System.currentTimeMillis() - videoStart);
-        BigDecimal durationSec = new BigDecimal("5.00");
-        UsageLedger vidLedger = billingService.recordVideoApiUsage(
-                task.getId(), task.getUserId(), videoProvider, videoModel, durationSec, videoLatency);
-        totalCost = totalCost.add(vidLedger.getCostCny());
-        totalBilled = totalBilled.add(vidLedger.getBilledCny());
-
-        return new FfmpegMashupEngine.EngineOutput(
-                stored, durationSec, script.douyinTitle(), script.fullSpokenText(), script.hashtags(),
-                promptTokens, compTokens, totalCost, totalBilled
-        );
+        return videoDownloadUrl;
     }
 
     private void saveExternalJobId(VideoTask task, String jobId) {
-        task.setExternalJobId(jobId);
-        taskMapper.updateById(task);
+        if (!jobId.startsWith("DIRECT:")) {
+            var update = new VideoTask();
+            update.setId(task.getId());
+            update.setExternalJobId(jobId);
+            taskMapper.updateById(update);
+        }
     }
 
     // ---------- 1. 火山方舟 豆包 Seedance ----------
-    private String submitVolcSeedance(String baseUrl, String apiKey, String modelCode, String prompt, String imageDataUri) {
+    private String submitVolcSeedance(String baseUrl, String apiKey, String modelCode, String prompt, String imageDataUri, RenderProfile quality) {
         List<Map<String, Object>> content = new ArrayList<>();
-        content.add(Map.of("type", "text", "text", prompt + " --ratio 9:16 --dur 5"));
+        content.add(Map.of("type", "text", "text", prompt + " --ratio 9:16 --dur 5 --resolution " + quality.width + "p"));
         if (imageDataUri != null) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", imageDataUri)));
         }
+        Map<String,Object> body = new LinkedHashMap<>(Map.of("model", modelCode, "content", content));
+        if (modelCode.contains("seedance-1-5") || modelCode.contains("seedance-2")) body.put("generate_audio", true);
         String raw = restClient.post()
                 .uri(baseUrl + "/contents/generations/tasks")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("model", modelCode, "content", content))
+                .body(body)
                 .retrieve().body(String.class);
         try {
             return objectMapper.readTree(raw).path("id").asText();
@@ -213,14 +226,14 @@ public class AiVideoApiEngine {
     }
 
     // ---------- 2. 阿里云百炼 通义万相 Wanx ----------
-    private String submitAliWanx(String apiKey, String modelCode, String prompt, String imageDataUri) {
+    private String submitAliWanx(String apiKey, String modelCode, String prompt, String imageDataUri, RenderProfile quality) {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("prompt", prompt);
         if (imageDataUri != null) input.put("img_url", imageDataUri);
         Map<String, Object> body = Map.of(
                 "model", modelCode,
                 "input", input,
-                "parameters", Map.of("resolution", "720P", "prompt_extend", true)
+                "parameters", Map.of("resolution", quality.width + "P", "duration", 5, "prompt_extend", false)
         );
         String raw = restClient.post()
                 .uri("https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis")
@@ -261,11 +274,11 @@ public class AiVideoApiEngine {
     }
 
     // ---------- 3. OpenAI Sora / Sub2API 兼容视频端点 ----------
-    private String submitOpenAiVideoCompat(String baseUrl, String apiKey, String modelCode, String prompt, String imageDataUri) {
+    private String submitOpenAiVideoCompat(String baseUrl, String apiKey, String modelCode, String prompt, String imageDataUri, RenderProfile quality) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", modelCode);
         body.put("prompt", prompt);
-        body.put("size", "720x1280");
+        body.put("size", quality.width + "x" + quality.height);
         body.put("duration", 5);
         if (imageDataUri != null) body.put("image", imageDataUri);
 

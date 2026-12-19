@@ -22,6 +22,8 @@ public class VideoTask {
     private Long userId;
     private Long templateId;
     private String engineType; // FFMPEG_MASHUP | AI_VIDEO_API
+    private String complexity;
+    private BigDecimal renderFeeCny;
     private String assetIdsJson;
     private String variablesJson;
     private Integer dedupEnabled;

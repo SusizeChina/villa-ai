@@ -72,7 +72,21 @@ export interface PublicTemplateItem {
   variablesSchema: PromptVariableDef[];
 }
 
+export type Complexity = "BASIC" | "STANDARD" | "PREMIUM";
+export interface RenderProfile {
+  code: Complexity;
+  label: string;
+  width: number;
+  fps: number;
+  shots: number;
+  sheets: string[];
+  feeCny: number;
+}
+
 export interface VideoTaskItem {
+  complexity?: Complexity;
+  illustrated?: boolean;
+  renderFeeCny?: number;
   id: string;
   taskNo: string;
   batchId: string;
@@ -109,6 +123,7 @@ export interface StudioModelItem {
   billingUnit: string;
   providerName: string;
   providerCode: string;
+  clipBilledCny?: number;
 }
 
 export interface AiModelItem {
@@ -260,12 +275,16 @@ export const api = {
   },
   deleteAsset: (id: string) => request<void>(`/studio/assets/${id}`, { method: "DELETE" }),
   listPublicTemplates: () => request<PublicTemplateItem[]>("/studio/templates"),
+  listRenderProfiles: () => request<RenderProfile[]>("/studio/render-profiles"),
   listStudioModels: () => request<StudioModelItem[]>("/studio/models"),
   submitTasks: (payload: {
     templateId: string;
     llmModelId?: string;
     videoModelId?: string;
-    assetIds: string[];
+    assetIds?: string[];
+    complexity?: Complexity;
+    quotedFeeCny?: number;
+    useLocal?: boolean;
     variables: Record<string, string>;
     count: number;
     dedupEnabled: boolean;

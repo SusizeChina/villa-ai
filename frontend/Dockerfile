@@ -3,7 +3,12 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --registry=${NPM_REGISTRY} --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm \
+    for registry in "$NPM_REGISTRY" https://registry.npmjs.org; do \
+      npm ci --registry="$registry" --replace-registry-host=always --prefer-offline --no-audit --no-fund \
+        --fetch-retries=1 --fetch-retry-mintimeout=2000 --fetch-timeout=30000 --maxsockets=8 \
+        && test -x node_modules/.bin/next && exit 0; \
+    done; exit 1
 COPY frontend/ ./
 ARG NEXT_PUBLIC_PROVIDER_MODE
 ARG NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL=https://ai.lihq.chat/v1

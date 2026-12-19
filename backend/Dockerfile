@@ -2,20 +2,21 @@
 FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /build
 COPY pom.xml maven-settings.xml ./
-RUN mvn -B -s maven-settings.xml dependency:go-offline
+ARG MAVEN_SETTINGS=maven-settings.xml
 COPY src ./src
-RUN mvn -B -s maven-settings.xml clean package -DskipTests
+RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked \
+    mvn -B -ntp -s "$MAVEN_SETTINGS" package -Dmaven.test.skip=true
 
-# Stage 2: Runtime image with JDK 21 + FFmpeg + Noto Sans CJK fonts for Chinese subtitles
-FROM eclipse-temurin:21-jre-jammy
+# Runtime can be built and cached independently with --target media-runtime.
+FROM eclipse-temurin:21-jre-jammy AS media-runtime
 WORKDIR /app
+ARG UBUNTU_MIRROR=auto
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    --mount=type=bind,source=install-media.sh,target=/tmp/install-media.sh \
+    sh /tmp/install-media.sh && mkdir -p /data/storage
 
-RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk curl ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
-    mkdir -p /data/storage
-
+FROM media-runtime AS backend
 COPY --from=builder /build/target/villa-ai-backend-*.jar /app/app.jar
 
 ENV BACKEND_PORT=8080

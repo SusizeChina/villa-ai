@@ -46,6 +46,9 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        MAVEN_SETTINGS: ${MAVEN_SETTINGS:-maven-settings.xml}
+        UBUNTU_MIRROR: ${UBUNTU_MIRROR:-auto}
     image: ${BACKEND_IMAGE:-villa-ai-backend:latest}
     container_name: villa-ai-backend
     restart: unless-stopped
@@ -84,6 +87,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
       args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
         NEXT_PUBLIC_PROVIDER_MODE: *provider-mode
         NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL: ${NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL:-https://ai.lihq.chat/v1}
         NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL: ${NEXT_PUBLIC_LOCKED_PROVIDER_APPLY_URL:-https://ai.lihq.chat}
