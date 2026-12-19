@@ -17,5 +17,6 @@ RUN apt-get update && \
 
 COPY --from=builder /build/target/villa-ai-backend-*.jar /app/app.jar
 
+ENV BACKEND_PORT=8080
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:+ZGenerational", "-Djava.security.egd=file:/dev/./urandom", "-jar", "/app/app.jar"]

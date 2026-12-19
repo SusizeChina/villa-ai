@@ -43,7 +43,8 @@ build_and_push_images:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
     - docker build -t "$BACKEND_IMAGE_TAG" -t "$CI_REGISTRY_IMAGE/backend:latest" ./backend
-    - docker build -t "$WEB_IMAGE_TAG" -t "$CI_REGISTRY_IMAGE/web:latest" -f ./frontend/Dockerfile .
+    - export NEXT_PUBLIC_PROVIDER_MODE="${NEXT_PUBLIC_PROVIDER_MODE:-$(sed -n 's/^NEXT_PUBLIC_PROVIDER_MODE=//p' .env.example)}"
+    - docker build --build-arg NEXT_PUBLIC_PROVIDER_MODE -t "$WEB_IMAGE_TAG" -t "$CI_REGISTRY_IMAGE/web:latest" -f ./frontend/Dockerfile .
     - docker push "$BACKEND_IMAGE_TAG"
     - docker push "$CI_REGISTRY_IMAGE/backend:latest"
     - docker push "$WEB_IMAGE_TAG"

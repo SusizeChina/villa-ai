@@ -53,9 +53,13 @@ pipeline {
                         backendImg.push()
                         backendImg.push('latest')
 
-                        def webImg = docker.build("${env.IMAGE_PREFIX}/web:${env.IMAGE_TAG}", "-f ./frontend/Dockerfile .")
-                        webImg.push()
-                        webImg.push('latest')
+                        withCredentials([file(credentialsId: 'villa-ai-prod-env', variable: 'ENV_FILE')]) {
+                            def mode = sh(script: 'sed -n "s/^NEXT_PUBLIC_PROVIDER_MODE=//p" "$ENV_FILE"', returnStdout: true).trim()
+                            if (!(mode in ['locked', 'local', 'custom'])) error('Invalid NEXT_PUBLIC_PROVIDER_MODE')
+                            def webImg = docker.build("${env.IMAGE_PREFIX}/web:${env.IMAGE_TAG}", "--build-arg NEXT_PUBLIC_PROVIDER_MODE=${mode} -f ./frontend/Dockerfile .")
+                            webImg.push()
+                            webImg.push('latest')
+                        }
                     }
                 }
             }

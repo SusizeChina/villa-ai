@@ -32,7 +32,7 @@ public class LockedProviderInitializer implements ApplicationRunner {
                 defaults.load(reader);
             }
         }
-        if (!"locked".equals(setting(defaults, "NEXT_PUBLIC_PROVIDER_MODE", "locked"))) return;
+        if (!"locked".equals(setting(defaults, "NEXT_PUBLIC_PROVIDER_MODE", ""))) return;
         String key = env.getProperty("LOCKED_PROVIDER_API_KEY",
                 setting(defaults, "NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY", "")).trim();
         if (key.isBlank()) return;

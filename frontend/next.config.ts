@@ -72,6 +72,7 @@ function loadRepoRootEnv(): Record<string, string> {
     ...(envMode !== "test" ? [".env.local"] : []),
     `.env.${envMode}`,
     ".env",
+    ".env.example", // 无本地 .env 的 CI 检查仅使用模板中的模式
   ];
 
   for (const filename of envFiles) {
@@ -80,8 +81,10 @@ function loadRepoRootEnv(): Record<string, string> {
 
     const parsed = parseDotEnv(fs.readFileSync(envPath, "utf8"));
     for (const [key, value] of Object.entries(parsed)) {
+      if (filename === ".env.example" && key !== "NEXT_PUBLIC_PROVIDER_MODE") continue;
+      if (key === "NEXT_PUBLIC_PROVIDER_MODE" && filename !== ".env" && filename !== ".env.example") continue;
       if (key === "NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY") continue;
-      const isFrontendVar = key.startsWith("NEXT_PUBLIC_") || key === "DEV_BACKEND_URL";
+      const isFrontendVar = key.startsWith("NEXT_PUBLIC_") || key === "DEV_BACKEND_URL" || key === "BACKEND_PORT";
       if (!isFrontendVar || process.env[key] !== undefined) continue;
 
       process.env[key] = value;
@@ -97,12 +100,15 @@ function loadRepoRootEnv(): Record<string, string> {
 // 该配置仅由后端使用，禁止 Next.js 将其内联到客户端。
 delete process.env.NEXT_PUBLIC_LOCKED_PROVIDER_API_KEY;
 const rootPublicEnv = loadRepoRootEnv();
+if (!["locked", "local", "custom"].includes(process.env.NEXT_PUBLIC_PROVIDER_MODE ?? "")) {
+  throw new Error("请在根目录 .env 将 NEXT_PUBLIC_PROVIDER_MODE 设置为 locked、local 或 custom");
+}
 const isProd = process.env.NODE_ENV === "production";
-const devBackendUrl = (process.env.DEV_BACKEND_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
+const devBackendUrl = (process.env.DEV_BACKEND_URL || `http://127.0.0.1:${process.env.BACKEND_PORT || "8089"}`).replace(/\/+$/, "");
 
 const nextConfig: NextConfig = {
   ...(Object.keys(rootPublicEnv).length > 0 ? { env: rootPublicEnv } : {}),
-  // 生产构建走纯静态导出（Nginx 托管 + Capacitor 原生 App）；本地 npm run dev 开启反向代理直连 8080 后端
+  // 生产构建走纯静态导出（Nginx 托管 + Capacitor 原生 App）；本地 npm run dev 开启反向代理直连本地后端
   ...(isProd ? { output: "export" as const } : { skipTrailingSlashRedirect: true }),
   trailingSlash: isProd,
   images: {

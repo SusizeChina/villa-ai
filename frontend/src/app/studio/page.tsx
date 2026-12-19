@@ -35,6 +35,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, Input } from "@/components/ui/card";
 
+const isLocked = process.env.NEXT_PUBLIC_PROVIDER_MODE === "locked";
+
 export default function StudioPage() {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -43,7 +45,13 @@ export default function StudioPage() {
   const [templates, setTemplates] = useState<PublicTemplateItem[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [studioModels, setStudioModels] = useState<StudioModelItem[]>([]);
-  const [selectedLlmModelId, setSelectedLlmModelId] = useState<string>("");
+  const [llmChoice, setLlmChoice] = useState<string>();
+  const textModels = studioModels.filter(
+    (m) => m.capability === "TEXT_LLM" && (!isLocked || m.providerCode === "sub2api")
+  );
+  const selectedLlmModelId = (!isLocked && llmChoice === "")
+    ? ""
+    : (textModels.find((m) => m.id === llmChoice) ?? textModels[0])?.id ?? "";
   const [selectedVideoModelId, setSelectedVideoModelId] = useState<string>("");
   const [variables, setVariables] = useState<Record<string, string>>({});
   const [batchCount, setBatchCount] = useState<number>(3);
@@ -71,10 +79,6 @@ export default function StudioPage() {
       setTemplates(tplList);
       setStudioModels(modelList);
       setTasks(taskPage.records || []);
-      const textModels = modelList.filter((m) => m.capability === "TEXT_LLM");
-      if (textModels.length > 0 && (!selectedLlmModelId || !textModels.some((m) => m.id === selectedLlmModelId))) {
-        setSelectedLlmModelId(textModels[0].id);
-      }
       const videoModels = modelList.filter((m) => m.capability === "VIDEO_GEN");
       if (videoModels.length > 0 && (!selectedVideoModelId || !videoModels.some((m) => m.id === selectedVideoModelId))) {
         setSelectedVideoModelId(videoModels[0].id);
@@ -88,7 +92,7 @@ export default function StudioPage() {
     } catch {
       // Handled by api 401 redirect
     }
-  }, [selectedTemplateId, selectedAssetIds.length, selectedLlmModelId, selectedVideoModelId]);
+  }, [selectedTemplateId, selectedAssetIds.length, selectedVideoModelId]);
 
   useEffect(() => {
     if (!getStoredUser()) {
@@ -158,6 +162,10 @@ export default function StudioPage() {
   }
 
   async function handleGenerate() {
+    if (isLocked && !selectedLlmModelId) {
+      showToast("锁定厂商暂无可用文案模型，请联系管理员启用模型");
+      return;
+    }
     if (!selectedTemplate) {
       showToast("请先选择预置提示词模板");
       return;
@@ -415,16 +423,17 @@ export default function StudioPage() {
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-slate-600">
-                  文案大模型（共 {studioModels.filter((m) => m.capability === "TEXT_LLM").length} 个可用）
+                  文案大模型（共 {textModels.length} 个可用）
                 </label>
                 <select
                   value={selectedLlmModelId}
-                  onChange={(e) => setSelectedLlmModelId(e.target.value)}
+                  onChange={(e) => setLlmChoice(e.target.value)}
+                  disabled={isLocked && !textModels.length}
                   className="h-9 w-full rounded-[10px] border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
                 >
-                  <option value="">跟随模板默认（{selectedTemplate?.modelLabel || "默认"}）</option>
-                  {studioModels
-                    .filter((m) => m.capability === "TEXT_LLM")
+                  {!isLocked && <option value="">跟随模板默认（{selectedTemplate?.modelLabel || "默认"}）</option>}
+                  {isLocked && !textModels.length && <option value="">锁定厂商暂无可用文案模型</option>}
+                  {textModels
                     .map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.providerName} · {m.modelCode}

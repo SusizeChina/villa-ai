@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, Input } from "@/components/ui/card";
 
-const PROVIDER_MODE = process.env.NEXT_PUBLIC_PROVIDER_MODE || "locked";
+const PROVIDER_MODE = process.env.NEXT_PUBLIC_PROVIDER_MODE;
 const IS_LOCKED_MODE = PROVIDER_MODE === "locked";
 const IS_LOCAL_MODE = PROVIDER_MODE === "local";
 const LOCKED_BASE_URL = process.env.NEXT_PUBLIC_LOCKED_PROVIDER_BASE_URL || "https://ai.lihq.chat/v1";

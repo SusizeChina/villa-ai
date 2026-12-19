@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${BACKEND_PORT:8089}
 
 spring:
   application:
@@ -54,45 +54,45 @@ management:
       show-details: when_authorized
 
 app:
-  public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:8088}
+  public-base-url: ${APP_PUBLIC_BASE_URL:${PUBLIC_BASE_URL:http://localhost:8088}}
   jwt:
-    secret: ${APP_JWT_SECRET:VmlsbGFBaVZlcnlTdHJvbmdKd3RTZWNyZXRLZXkyMDI2MTIxN0ZvclByb2Qh}
-    access-ttl-seconds: ${APP_JWT_ACCESS_TTL_SECONDS:7200}
-    refresh-ttl-seconds: ${APP_JWT_REFRESH_TTL_SECONDS:604800}
+    secret: ${APP_JWT_SECRET:${JWT_SECRET:VmlsbGFBaVZlcnlTdHJvbmdKd3RTZWNyZXRLZXkyMDI2MTIxN0ZvclByb2Qh}}
+    access-ttl-seconds: ${APP_JWT_ACCESS_TTL_SECONDS:${JWT_ACCESS_TTL_SECONDS:7200}}
+    refresh-ttl-seconds: ${APP_JWT_REFRESH_TTL_SECONDS:${JWT_REFRESH_TTL_SECONDS:604800}}
   crypto:
     master-key: ${APP_CRYPTO_MASTER_KEY:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
-    file-sign-secret: ${APP_FILE_SIGN_SECRET:ChangeMeFileHmacSecretKey2026!}
+    file-sign-secret: ${APP_FILE_SIGN_SECRET:${FILE_SIGN_SECRET:ChangeMeFileHmacSecretKey2026!}}
   storage:
-    type: ${APP_STORAGE_TYPE:local}
-    local-root: ${APP_STORAGE_LOCAL_ROOT:./data/storage}
-    temp-video-retention-hours: ${APP_TEMP_VIDEO_RETENTION_HOURS:24}
+    type: ${APP_STORAGE_TYPE:${STORAGE_TYPE:local}}
+    local-root: ${APP_STORAGE_LOCAL_ROOT:${STORAGE_LOCAL_ROOT:./data/storage}}
+    temp-video-retention-hours: ${APP_TEMP_VIDEO_RETENTION_HOURS:${TEMP_VIDEO_RETENTION_HOURS:24}}
   video:
-    ffmpeg-max-concurrency: ${APP_VIDEO_FFMPEG_MAX_CONCURRENCY:2}
-    ffmpeg-bin: ${APP_VIDEO_FFMPEG_BIN:ffmpeg}
-    ffprobe-bin: ${APP_VIDEO_FFPROBE_BIN:ffprobe}
-    font-path: ${APP_VIDEO_FONT_PATH:/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc}
+    ffmpeg-max-concurrency: ${APP_VIDEO_FFMPEG_MAX_CONCURRENCY:${VIDEO_FFMPEG_MAX_CONCURRENCY:2}}
+    ffmpeg-bin: ${APP_VIDEO_FFMPEG_BIN:${VIDEO_FFMPEG_BIN:ffmpeg}}
+    ffprobe-bin: ${APP_VIDEO_FFPROBE_BIN:${VIDEO_FFPROBE_BIN:ffprobe}}
+    font-path: ${APP_VIDEO_FONT_PATH:${VIDEO_FONT_PATH:/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc}}
   init:
-    admin-username: ${APP_INIT_ADMIN_USERNAME:admin}
-    admin-password: ${APP_INIT_ADMIN_PASSWORD:Admin@123456}
-    demo-user-phone: ${APP_INIT_DEMO_USER_PHONE:13800136210}
-    demo-user-password: ${APP_INIT_DEMO_USER_PASSWORD:User@123456}
+    admin-username: ${APP_INIT_ADMIN_USERNAME:${INIT_ADMIN_USERNAME:admin}}
+    admin-password: ${APP_INIT_ADMIN_PASSWORD:${INIT_ADMIN_PASSWORD:Admin@123456}}
+    demo-user-phone: ${APP_INIT_DEMO_USER_PHONE:${INIT_DEMO_USER_PHONE:13800136210}}
+    demo-user-password: ${APP_INIT_DEMO_USER_PASSWORD:${INIT_DEMO_USER_PASSWORD:User@123456}}
   sms:
-    provider: ${APP_SMS_PROVIDER:mock}
-    aliyun-access-key-id: ${APP_SMS_ALIYUN_ACCESS_KEY_ID:}
-    aliyun-access-key-secret: ${APP_SMS_ALIYUN_ACCESS_KEY_SECRET:}
-    aliyun-sign-name: ${APP_SMS_ALIYUN_SIGN_NAME:乡墅智影}
-    aliyun-tpl-login: ${APP_SMS_ALIYUN_TPL_LOGIN:SMS_000000001}
-    aliyun-tpl-video-done: ${APP_SMS_ALIYUN_TPL_VIDEO_DONE:SMS_000000002}
-    aliyun-tpl-recharge: ${APP_SMS_ALIYUN_TPL_RECHARGE:SMS_000000003}
-    aliyun-tpl-low-balance: ${APP_SMS_ALIYUN_TPL_LOW_BALANCE:SMS_000000004}
-    daily-limit-per-phone: ${APP_SMS_DAILY_LIMIT_PER_PHONE:10}
-    daily-limit-per-ip: ${APP_SMS_DAILY_LIMIT_PER_IP:30}
-    allow-auto-register: ${APP_ALLOW_SMS_AUTO_REGISTER:false}
+    provider: ${APP_SMS_PROVIDER:${SMS_PROVIDER:mock}}
+    aliyun-access-key-id: ${APP_SMS_ALIYUN_ACCESS_KEY_ID:${ALIYUN_SMS_ACCESS_KEY_ID:}}
+    aliyun-access-key-secret: ${APP_SMS_ALIYUN_ACCESS_KEY_SECRET:${ALIYUN_SMS_ACCESS_KEY_SECRET:}}
+    aliyun-sign-name: ${APP_SMS_ALIYUN_SIGN_NAME:${ALIYUN_SMS_SIGN_NAME:乡墅智影}}
+    aliyun-tpl-login: ${APP_SMS_ALIYUN_TPL_LOGIN:${ALIYUN_SMS_TPL_LOGIN:SMS_000000001}}
+    aliyun-tpl-video-done: ${APP_SMS_ALIYUN_TPL_VIDEO_DONE:${ALIYUN_SMS_TPL_VIDEO_DONE:SMS_000000002}}
+    aliyun-tpl-recharge: ${APP_SMS_ALIYUN_TPL_RECHARGE:${ALIYUN_SMS_TPL_RECHARGE:SMS_000000003}}
+    aliyun-tpl-low-balance: ${APP_SMS_ALIYUN_TPL_LOW_BALANCE:${ALIYUN_SMS_TPL_LOW_BALANCE:SMS_000000004}}
+    daily-limit-per-phone: ${APP_SMS_DAILY_LIMIT_PER_PHONE:${SMS_DAILY_LIMIT_PER_PHONE:10}}
+    daily-limit-per-ip: ${APP_SMS_DAILY_LIMIT_PER_IP:${SMS_DAILY_LIMIT_PER_IP:30}}
+    allow-auto-register: ${APP_ALLOW_SMS_AUTO_REGISTER:${ALLOW_SMS_AUTO_REGISTER:false}}
   captcha:
-    provider: ${APP_CAPTCHA_PROVIDER:mock}
-    aliyun-app-id: ${APP_CAPTCHA_ALIYUN_APP_ID:}
-    aliyun-access-key-id: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_ID:}
-    aliyun-access-key-secret: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_SECRET:}
-    aliyun-endpoint: ${APP_CAPTCHA_ALIYUN_ENDPOINT:captcha.cn-shanghai.aliyuncs.com}
-    aliyun-prefix: ${APP_CAPTCHA_ALIYUN_PREFIX:}
-    aliyun-scene-id: ${APP_CAPTCHA_ALIYUN_SCENE_ID:}
+    provider: ${APP_CAPTCHA_PROVIDER:${CAPTCHA_PROVIDER:mock}}
+    aliyun-app-id: ${APP_CAPTCHA_ALIYUN_APP_ID:${ALIYUN_CAPTCHA_APP_ID:}}
+    aliyun-access-key-id: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_ID:${ALIYUN_CAPTCHA_ACCESS_KEY_ID:}}
+    aliyun-access-key-secret: ${APP_CAPTCHA_ALIYUN_ACCESS_KEY_SECRET:${ALIYUN_CAPTCHA_ACCESS_KEY_SECRET:}}
+    aliyun-endpoint: ${APP_CAPTCHA_ALIYUN_ENDPOINT:${ALIYUN_CAPTCHA_ENDPOINT:captcha.cn-shanghai.aliyuncs.com}}
+    aliyun-prefix: ${APP_CAPTCHA_ALIYUN_PREFIX:${ALIYUN_CAPTCHA_PREFIX:}}
+    aliyun-scene-id: ${APP_CAPTCHA_ALIYUN_SCENE_ID:${ALIYUN_CAPTCHA_SCENE_ID:}}

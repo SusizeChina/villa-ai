@@ -10,7 +10,7 @@
 | 服务名 | 镜像来源 | 对外端口 | 依赖与健康检查 | 持久化卷 |
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | 多阶段构建：先编译 `frontend` (Next.js static export) 再拷贝至 `nginx:1.27-alpine` | `${WEB_PORT:-80}:80` | 依赖 `backend` healthy | 挂载 `deploy/nginx/default.conf` |
-| `backend` | `backend/Dockerfile`（Maven JDK 21 构建 + `eclipse-temurin:21-jre` 运行，内置 `ffmpeg` + `fonts-noto-cjk`） | 仅内网 `8080`（开发可选暴露 `${BACKEND_PORT:-8080}`） | 依赖 `mysql`、`redis` healthy；`/actuator/health` 探针 | `${STORAGE_HOST_DIR:-./data/storage}:/data/storage` |
+| `backend` | `backend/Dockerfile`（Maven JDK 21 构建 + `eclipse-temurin:21-jre` 运行，内置 `ffmpeg` + `fonts-noto-cjk`） | 仅内网 `8080`（开发可选暴露 `${BACKEND_PORT:-8089}`） | 依赖 `mysql`、`redis` healthy；`/actuator/health` 探针 | `${STORAGE_HOST_DIR:-./data/storage}:/data/storage` |
 | `mysql` | `mysql:8.0` | 仅内网 `3306`（开发可选 `${MYSQL_PORT:-3306}`） | `mysqladmin ping` 健康检查 | `./data/mysql:/var/lib/mysql` |
 | `redis` | `redis:7-alpine` | 仅内网 `6379` | `redis-cli ping` 健康检查 | `./data/redis:/data` |
 
@@ -26,9 +26,14 @@
 
 ## 2. `.env` 环境变量规格（严禁把真实 `.env` 提交 Git，只提交 `.env.example`）
 
+后端通过 `env_file: ./.env` 读取业务配置，Spring 保留原有 `APP_*` 环境变量优先级。Compose 单独设置容器网络、数据库连接并清空后端的 MySQL root 密码。修改后使用 `docker compose up -d --no-deps --force-recreate backend` 重新加载。前端公开配置变更需重新构建 nginx。
+
 | 变量名 | 示例 / 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `APP_ENV` | `prod` / `dev` | 运行环境标识 |
+| `NEXT_PUBLIC_PROVIDER_MODE` | `locked` | 根目录 .env 统一配置，支持 locked、local、custom。锁定时工作台默认选择 Sub2API 首个可用文案模型。 |
+| `TZ` | `Asia/Shanghai` | 容器时区 |
+| `BACKEND_PORT` | `8089` | 宿主机后端端口，容器内固定 8080 |
 | `WEB_PORT` | `8088` | 宿主机对外 Web 入口端口 |
 | `PUBLIC_BASE_URL` | `http://your-domain-or-ip:8088` | 用于生成手机扫码下载二维码的完整公网/局域网前缀 |
 | `MYSQL_ROOT_PASSWORD` | `change_me_root_pwd` | MySQL root 密码 |
